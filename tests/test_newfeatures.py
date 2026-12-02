@@ -1,5 +1,6 @@
 # PDFDesk — Guido Cauli <guido.cauli@gmail.com>
 # Test: metadati, compressione avanzata, estrazione di immagini/aree, dati delle firme digitali.
+import pathlib
 import os, sys, tempfile, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -850,7 +851,7 @@ class OcrDownloadTests(unittest.TestCase):
     def test_download_sha256(self):
         import hashlib
         src = os.path.join(self.tmp, "a.bin"); open(src, "wb").write(b"dati" * 5000)
-        url = "file://" + src; ok = hashlib.sha256(b"dati" * 5000).hexdigest()
+        url = pathlib.Path(src).as_uri(); ok = hashlib.sha256(b"dati" * 5000).hexdigest()
         dst = os.path.join(self.tmp, "b.bin"); seen = []
         self.scan._download(url, dst, lambda a, b: seen.append((a, b)) or True, ok)
         self.assertEqual(os.path.getsize(dst), 20000); self.assertTrue(seen)
@@ -862,7 +863,7 @@ class OcrDownloadTests(unittest.TestCase):
             self.scan._download(url, bad, lambda a, b: False)      # annullato dall'utente
         self.assertFalse(os.path.exists(bad))
         with self.assertRaises(self.scan.ScanError):
-            self.scan._download("file://" + os.path.join(self.tmp, "assente"), bad)
+            self.scan._download(pathlib.Path(self.tmp, "assente").as_uri(), bad)
 
     def test_install_only_windows_and_hint(self):
         if sys.platform != "win32":
@@ -874,7 +875,7 @@ class OcrDownloadTests(unittest.TestCase):
         """Con hash non corrispondente l'installer scaricato non viene eseguito."""
         import unittest.mock as m
         src = os.path.join(self.tmp, "setup.exe"); open(src, "wb").write(b"MZfinto")
-        with m.patch.object(self.scan.sys, "platform", "win32"), m.patch.object(self.scan, "TESSERACT_URL", "file://" + src), \
+        with m.patch.object(self.scan.sys, "platform", "win32"), m.patch.object(self.scan, "TESSERACT_URL", pathlib.Path(src).as_uri()), \
                 m.patch.object(self.scan.subprocess, "run") as run:
             with self.assertRaises(self.scan.ScanError):
                 self.scan.install_tesseract(os.path.join(self.tmp, "dest"))
@@ -890,7 +891,7 @@ class OcrDownloadTests(unittest.TestCase):
 
         def fake_run(cmd, **kw):
             seen["cmd"] = cmd; return m.Mock(returncode=0)
-        with m.patch.object(self.scan.sys, "platform", "win32"), m.patch.object(self.scan, "TESSERACT_URL", "file://" + src), \
+        with m.patch.object(self.scan.sys, "platform", "win32"), m.patch.object(self.scan, "TESSERACT_URL", pathlib.Path(src).as_uri()), \
                 m.patch.object(self.scan, "TESSERACT_SHA256", hashlib.sha256(b"MZ").hexdigest()), m.patch.object(self.scan.subprocess, "run", fake_run):
             with self.assertRaises(self.scan.ScanError):          # nessun tesseract.exe viene creato dal finto installer
                 self.scan.install_tesseract(dest, langs=())

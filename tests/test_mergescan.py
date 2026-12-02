@@ -97,6 +97,7 @@ python3 -c "import sys; from PIL import Image; Image.new('RGB',(300,400),(20,20,
 """
 
 
+@unittest.skipIf(sys.platform == "win32", "SANE (scanimage) si usa solo su Linux e macOS")
 class ScanTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

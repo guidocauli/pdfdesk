@@ -81,10 +81,16 @@ def run(data: bytes, func: Callable, items: list, workers: int, args: tuple = ()
         return results
     except BaseException:
         if ex is not None:
+            procs = list(getattr(ex, "_processes", {}).values())
             ex.shutdown(wait=False, cancel_futures=True)
-            for p in list(getattr(ex, "_processes", {}).values()):      # annullamento/errore: ferma subito i processi
+            for p in procs:                                                # annullamento/errore: ferma subito i processi
                 try:
                     p.terminate()
+                except Exception:
+                    pass
+            for p in procs:            # e aspetta che escano: su Windows un processo vivo tiene aperto doc.pdf
+                try:
+                    p.join(5)
                 except Exception:
                     pass
             ex = None
@@ -92,7 +98,18 @@ def run(data: bytes, func: Callable, items: list, workers: int, args: tuple = ()
     finally:
         if ex is not None:
             ex.shutdown(wait=True)
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        _remove_tree(tmpdir)
+
+
+def _remove_tree(path: str, tries: int = 20) -> None:
+    """Cancella la cartella temporanea.  Su Windows un file resta bloccato finché il processo che lo aveva aperto non è
+    del tutto chiuso: si riprova per qualche istante invece di lasciare la copia del documento nella cartella temporanea."""
+    import time
+    for _ in range(tries):
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.exists(path):
+            return
+        time.sleep(0.1)
 
 
 # ============================================================ funzioni dei processi (solo PyMuPDF, niente Qt)

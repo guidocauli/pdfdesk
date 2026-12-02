@@ -65,7 +65,7 @@ class CatalogTests(_Env):
         open(os.path.join(TMP, "rel_ocr.pdf"), "wb").write(b"x")
         self.assertEqual(ocr.output_name(src), os.path.join(TMP, "rel_ocr-2.pdf"))
         self.assertEqual(ocr.output_name(src, overwrite=True), os.path.join(TMP, "rel_ocr.pdf"))
-        self.assertEqual(ocr.output_name(src, ".testo", "/x"), "/x/rel.testo.pdf")
+        self.assertEqual(ocr.output_name(src, ".testo", "/x"), os.path.join("/x", "rel.testo.pdf"))
 
     def test_scaricamento_verificato(self):
         """Il download usa più indirizzi e controlla lo SHA-256: un file alterato non viene accettato."""

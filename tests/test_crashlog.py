@@ -30,7 +30,8 @@ class CrashLogTests(unittest.TestCase):
         r = run_py("from pdfdesk import crashlog; crashlog.install()\nimport ctypes; ctypes.string_at(0)", self.data)
         self.assertNotEqual(r.returncode, 0)
         t = self.read()
-        self.assertIn("Fatal Python error", t); self.assertIn("string_at", t)    # dove si trovava il programma
+        self.assertTrue("Fatal Python error" in t or "Windows fatal exception" in t, t)   # testo di faulthandler (Windows: diverso)
+        self.assertIn("string_at", t)    # dove si trovava il programma
 
     def test_thread_exception_logged(self):
         run_py("from pdfdesk import crashlog; crashlog.install()\nimport threading\n"
