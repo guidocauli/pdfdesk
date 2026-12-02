@@ -73,12 +73,14 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11.9" }          # la stessa della compilazione Windows locale
       - name: Ghostscript 10.02.1
-        shell: pwsh
+        timeout-minutes: 10
         run: |
-          Invoke-WebRequest -Uri $env:GS_WIN_URL -OutFile gs.exe
-          if ((Get-FileHash gs.exe -Algorithm SHA256).Hash.ToLower() -ne $env:GS_WIN_SHA256) { throw "somma SHA-256 di Ghostscript errata" }
-          Start-Process -Wait -FilePath .\gs.exe -ArgumentList '/S','/D=C:\gs\gs10.02.1'
-          & $env:PDFDESK_GS --version
+          # l'installatore NSIS non si esegue (in modalità silenziosa può restare in attesa): lo si estrae con 7-Zip,
+          # che produce la stessa struttura di un'installazione (bin, lib, Resource, iccprofiles)
+          curl -fsSL -o gs.exe "$GS_WIN_URL"
+          echo "$GS_WIN_SHA256  gs.exe" | sha256sum -c -
+          7z x -y -o'C:\gs\gs10.02.1' gs.exe > /dev/null
+          "$(cygpath -u "$PDFDESK_GS")" --version
       - run: python -m pip install --no-deps -r requirements.lock
       - run: python -m pip install -r requirements-test.txt
       - run: python check_build_env.py
