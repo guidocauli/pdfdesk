@@ -97,6 +97,13 @@ def main(argv=None) -> int:
     if missing:
         print(f"{VERSION_LINE}\nERRORE: file non trovato: " + ", ".join(missing), file=sys.stderr)
         return 2
+    from . import cpucheck
+    if args.version:
+        if cpucheck.missing_features()[1]:     # processore senza x86-64-v2: la lingua si legge con Qt, che non può partire
+            from . import i18n
+            i18n.set_language("it")
+    elif not cpucheck.ensure_supported():      # Qt 6 su Linux richiede x86-64-v2: meglio un messaggio che un crash
+        return 3
     if args.selftest:
         from .selftest import run
         return run()

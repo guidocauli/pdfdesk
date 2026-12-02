@@ -53,6 +53,8 @@ Installazione silenziosa: `setup.exe /S [/CERT] [/OCR] [/D=C:\percorso]`.
 
 PDFDesk funziona sulle distribuzioni con **glibc 2.34 o successiva**: Ubuntu 22.04+, Linux Mint 21+, Debian 12+, Fedora 35+, RHEL/AlmaLinux/Rocky 9+, openSUSE Leap 15.6 e Tumbleweed, Arch. Le distribuzioni più vecchie (per esempio Ubuntu 20.04, Debian 11, RHEL 8) non sono supportate: Qt 6.12 richiede glibc 2.34.
 
+Serve un processore **x86-64-v2**, con SSE4.2 e POPCNT: Intel dal 2008 (Core i3/i5/i7 e successivi), AMD dal 2011 (Bulldozer, Ryzen e successivi). Le librerie Qt 6.12 per Linux lo richiedono. Su un processore più vecchio, per esempio Core 2, Athlon II o Phenom, PDFDesk non parte: lo segnala con un messaggio e indica le istruzioni mancanti. Per controllare: `grep -o -w 'sse4_2\|popcnt' /proc/cpuinfo | sort -u` deve mostrare entrambe.
+
 **Pacchetto .deb** (Debian, Ubuntu, Linux Mint):
 
 ```bash
