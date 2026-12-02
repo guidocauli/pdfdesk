@@ -1,25 +1,31 @@
-# PDFDesk — Guido Cauli <guido.cauli@gmail.com>
-# Compila e collauda l'eseguibile per macOS Apple Silicon (l'unico che non si può compilare altrove). Windows e Linux si compilano
-# sul computer di sviluppo (vedi COMPILARE.md) con le stesse versioni di Python e dei moduli (requirements.lock).
-# macOS Intel non è compilato: cryptography 50 non ha più pacchetti per macOS x86_64.
+# Compila, collauda e impacchetta PDFDesk per tutti i sistemi, con le stesse versioni di Python e dei moduli (requirements.lock):
+#   macos-arm64      macOS Apple Silicon (zip). macOS Intel non è compilato: cryptography 50 non ha più pacchetti per macOS x86_64.
+#   windows-exe      eseguibile Windows compilato e collaudato su Windows (Python 3.11.9, Ghostscript 10.02.1)
+#   windows-package  firma Authenticode, installatore NSIS e zip (su Linux, con gli stessi script del computer di sviluppo)
+#   linux-x64        tar.gz, .deb e .rpm con build_linux.sh (container AlmaLinux 9, glibc 2.34); l'immagine di compilazione
+#                    è conservata nel registro ghcr.io del repository e si ricostruisce solo quando cambiano lock o Dockerfile
+#   release          con «pubblica»: Release BOZZA (tag v<versione>, creato alla pubblicazione) con tutti i pacchetti,
+#                    release/pdfdesk-<versione>-sorgenti.tar.gz, le note release/RELEASE_NOTES.md e SHA256SUMS-<versione>.txt
 #
-# Avvio: manuale (Actions → build → Run workflow) oppure push di un tag v*. Il risultato è l'artefatto «pdfdesk-macos-arm64».
-# Con «pubblica» attivo prepara anche la Release come BOZZA (tag v<versione>, creato quando la si pubblica):
-#   - note di rilascio da release/RELEASE_NOTES.md;
-#   - allegati: lo zip macOS appena compilato, release/pdfdesk-<versione>-sorgenti.tar.gz e SHA256SUMS-<versione>.txt
-#     (le somme di release/SHA256SUMS-parziale.txt, cioè Windows, Linux e sorgenti, più quella dello zip macOS);
-#   - restano da trascinare nella bozza i pacchetti Windows e Linux (oltre 100 MB, non passano dal repository); poi «Publish».
-# Finché è una bozza la Release non è visibile e il controllo degli aggiornamenti non la segnala.
+# Firma Windows: la chiave privata non è nel repository. Se il secret PDFDESK_SIGN_KEY (contenuto di
+# packaging/signing/pdfdesk-sign.key) è impostato, eseguibile e installatore sono firmati con il certificato
+# packaging/windows/pdfdesk-sign.cer; altrimenti restano non firmati e il riepilogo lo segnala.
+#
+# Avvio: manuale (Actions → build → Run workflow) oppure push di un tag v*. Finché è una bozza la Release non è visibile
+# e il controllo degli aggiornamenti non la segnala: si controlla e si preme «Publish release».
 name: build
 on:
   push: { tags: ["v*"] }
   workflow_dispatch:
     inputs:
       pubblica:
-        description: "Prepara la Release (bozza) con lo zip macOS, i sorgenti e le somme SHA-256"
+        description: "Prepara la Release (bozza) con tutti i pacchetti, i sorgenti e le somme SHA-256"
         type: boolean
         default: false
 permissions: { contents: read }
+env:
+  GS_WIN_URL: https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10021/gs10021w64.exe
+  GS_WIN_SHA256: 40dca8cc9156a448082670599d1779339738028a616b3c1047178cf0a0baa6e5
 jobs:
   macos-arm64:
     runs-on: macos-15
@@ -57,8 +63,122 @@ jobs:
           name: pdfdesk-macos-arm64
           path: out/*
 
+  windows-exe:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env: { PDFDESK_GS: 'C:\gs\gs10.02.1\bin\gswin64c.exe' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11.9" }          # la stessa della compilazione Windows locale
+      - name: Ghostscript 10.02.1
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:GS_WIN_URL -OutFile gs.exe
+          if ((Get-FileHash gs.exe -Algorithm SHA256).Hash.ToLower() -ne $env:GS_WIN_SHA256) { throw "somma SHA-256 di Ghostscript errata" }
+          Start-Process -Wait -FilePath .\gs.exe -ArgumentList '/S','/D=C:\gs\gs10.02.1'
+          & $env:PDFDESK_GS --version
+      - run: python -m pip install --no-deps -r requirements.lock
+      - run: python -m pip install -r requirements-test.txt
+      - run: python check_build_env.py
+      - name: Test
+        timeout-minutes: 25
+        continue-on-error: true
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: |
+          python -W ignore -m pdfdesk --install-ocr "$RUNNER_TEMP/ocr" && export OCR_TEST_TESSDATA="$RUNNER_TEMP/ocr/tessdata" || echo "::warning::lingue OCR non scaricate"
+          for t in core gui features standards newfeatures mergescan translate crashlog ocr statusbar; do python -I -W ignore tests/test_$t.py || echo "::error::test_$t non superato"; done
+      - name: Compila
+        working-directory: packaging
+        run: python -m PyInstaller --noconfirm --clean --distpath ../dist --workpath ../build pdfdesk.spec
+      - name: Collaudo dell'eseguibile
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\pdfdesk.exe -ArgumentList '--selftest' -Wait -PassThru
+          Get-Content "$env:TEMP\pdfdesk-selftest.log"
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfdesk-windows-exe
+          path: dist/pdfdesk.exe
+
+  windows-package:
+    needs: windows-exe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pdfdesk-windows-exe, path: dist-wine }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis osslsigncode
+      - name: Chiave di firma
+        env: { SIGN_KEY: "${{ secrets.PDFDESK_SIGN_KEY }}" }
+        run: |
+          if [ -n "$SIGN_KEY" ]; then
+            umask 077; mkdir -p "$RUNNER_TEMP/firma"
+            printf '%s\n' "$SIGN_KEY" > "$RUNNER_TEMP/firma/key.pem"
+            openssl x509 -inform DER -in packaging/windows/pdfdesk-sign.cer -out "$RUNNER_TEMP/firma/cert.pem"
+            # la chiave deve corrispondere al certificato pubblicato
+            [ "$(openssl pkey -in "$RUNNER_TEMP/firma/key.pem" -pubout | sha256sum)" = "$(openssl x509 -in "$RUNNER_TEMP/firma/cert.pem" -pubkey -noout | sha256sum)" ] \
+              || { echo "::error::PDFDESK_SIGN_KEY non corrisponde a pdfdesk-sign.cer"; exit 1; }
+            echo "PDFDESK_SIGN_KEY=$RUNNER_TEMP/firma/key.pem" >> "$GITHUB_ENV"
+            echo "PDFDESK_SIGN_CERT=$RUNNER_TEMP/firma/cert.pem" >> "$GITHUB_ENV"
+          else
+            echo "::warning::secret PDFDESK_SIGN_KEY non impostato: pacchetti Windows NON firmati"
+            echo "⚠️ Pacchetti Windows **non firmati**: manca il secret PDFDESK_SIGN_KEY." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Installatore e zip
+        run: |
+          VER=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' pdfdesk/__init__.py)
+          ./build_installer.sh dist-wine/pdfdesk.exe
+          python3 - "$VER" <<'EOF'
+          import sys, zipfile
+          v = sys.argv[1]; root = f"pdfdesk-{v}-windows-x86_64/"
+          files = [("build/pdfdesk-signed.exe", "pdfdesk.exe"), ("LICENSE", "LICENSE"), ("README.md", "README.md"),
+                   ("THIRD_PARTY.md", "THIRD_PARTY.md"), ("packaging/windows/pdfdesk-sign.cer", "pdfdesk-sign.cer"),
+                   ("packaging/windows/installa-certificato.cmd", "installa-certificato.cmd")]
+          with zipfile.ZipFile(f"dist/pdfdesk-{v}-windows-x86_64.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for src, name in files: z.write(src, root + name)
+          EOF
+          mkdir -p out && mv "dist/pdfdesk-$VER-windows-x86_64-setup.exe" "dist/pdfdesk-$VER-windows-x86_64.zip" out/
+          rm -rf "$RUNNER_TEMP/firma"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfdesk-windows
+          path: out/*
+
+  linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120                   # la prima volta compila anche l'immagine (Python con PGO, Ghostscript)
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Immagine di compilazione AlmaLinux 9
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          REPO=$(echo "ghcr.io/${{ github.repository_owner }}/pdfdesk-build-el9" | tr '[:upper:]' '[:lower:]')
+          TAG=$(cat requirements.lock packaging/linux/el9/Dockerfile | sha256sum | cut -c1-16)
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if docker pull -q "$REPO:$TAG"; then
+            docker tag "$REPO:$TAG" pdfdesk-build-el9
+          else
+            ./build_linux.sh --image
+            docker tag pdfdesk-build-el9 "$REPO:$TAG" && docker push -q "$REPO:$TAG" || echo "::warning::immagine non salvata nel registro"
+          fi
+      - name: Compila e impacchetta
+        run: ./build_linux.sh
+      - name: Raccolta
+        run: |
+          VER=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' pdfdesk/__init__.py)
+          mkdir -p out && mv "dist/pdfdesk-$VER-linux-x86_64.tar.gz" "dist/pdfdesk_${VER}_amd64.deb" "dist/pdfdesk-$VER-1.x86_64.rpm" out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfdesk-linux
+          path: out/*
+
   release:
-    needs: macos-arm64
+    needs: [macos-arm64, windows-package, linux-x64]
     if: github.event_name == 'workflow_dispatch' && inputs.pubblica
     runs-on: ubuntu-latest
     permissions: { contents: write }       # solo questo passo può creare la Release
@@ -67,28 +187,36 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: pdfdesk-macos-arm64, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: pdfdesk-windows, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: pdfdesk-linux, path: out }
       - name: Controlli
         run: |
           VER=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' pdfdesk/__init__.py)
           echo "VER=$VER" >> "$GITHUB_ENV"
           test -f release/RELEASE_NOTES.md || { echo "::error::manca release/RELEASE_NOTES.md"; exit 1; }
           grep -q -- "— $VER" release/RELEASE_NOTES.md || { echo "::error::le note di rilascio non sono della versione $VER"; exit 1; }
-          test -f "release/pdfdesk-$VER-sorgenti.tar.gz" || { echo "::error::manca release/pdfdesk-$VER-sorgenti.tar.gz"; exit 1; }
-          test -f "out/pdfdesk-$VER-macos-arm64.zip" || { echo "::error::manca lo zip macOS $VER"; exit 1; }
-          # i sorgenti allegati devono essere proprio quelli delle somme già calcolate
-          (cd release && grep " pdfdesk-$VER-sorgenti.tar.gz$" SHA256SUMS-parziale.txt | sha256sum -c -)
+          cp "release/pdfdesk-$VER-sorgenti.tar.gz" out/ || { echo "::error::manca release/pdfdesk-$VER-sorgenti.tar.gz"; exit 1; }
+          cd out
+          for f in "pdfdesk-$VER-windows-x86_64-setup.exe" "pdfdesk-$VER-windows-x86_64.zip" "pdfdesk-$VER-linux-x86_64.tar.gz" \
+                   "pdfdesk_${VER}_amd64.deb" "pdfdesk-$VER-1.x86_64.rpm" "pdfdesk-$VER-macos-arm64.zip" "pdfdesk-$VER-sorgenti.tar.gz"; do
+            test -f "$f" || { echo "::error::manca $f"; exit 1; }
+          done
           if gh release view "v$VER" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::la Release v$VER esiste già (anche come bozza): non la sovrascrivo"; exit 1
           fi
       - name: Somme SHA-256
+        working-directory: out
         run: |
-          cp release/SHA256SUMS-parziale.txt "SHA256SUMS-$VER.txt"
-          (cd out && sha256sum "pdfdesk-$VER-macos-arm64.zip") >> "SHA256SUMS-$VER.txt"
+          sha256sum "pdfdesk-$VER-windows-x86_64-setup.exe" "pdfdesk-$VER-windows-x86_64.zip" "pdfdesk-$VER-linux-x86_64.tar.gz" \
+                    "pdfdesk_${VER}_amd64.deb" "pdfdesk-$VER-1.x86_64.rpm" "pdfdesk-$VER-macos-arm64.zip" "pdfdesk-$VER-sorgenti.tar.gz" \
+                    > "SHA256SUMS-$VER.txt"
           cat "SHA256SUMS-$VER.txt"
       - name: Release (bozza)
+        working-directory: out
         run: |
           gh release create "v$VER" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "PDFDesk $VER" --notes-file release/RELEASE_NOTES.md \
-            "out/pdfdesk-$VER-macos-arm64.zip" "release/pdfdesk-$VER-sorgenti.tar.gz" "SHA256SUMS-$VER.txt"
-          echo "### Bozza della Release v$VER pronta" >> "$GITHUB_STEP_SUMMARY"
-          echo "Trascina i pacchetti Windows e Linux nella bozza, poi «Publish release»." >> "$GITHUB_STEP_SUMMARY"
+            --title "PDFDesk $VER" --notes-file ../release/RELEASE_NOTES.md ./*
+          echo "### Bozza della Release v$VER pronta con tutti i pacchetti" >> "$GITHUB_STEP_SUMMARY"
+          echo "Controlla la bozza e premi «Publish release»." >> "$GITHUB_STEP_SUMMARY"

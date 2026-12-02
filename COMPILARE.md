@@ -35,7 +35,7 @@ PyInstaller non compila per altri sistemi: ogni eseguibile si costruisce con le 
 | Windows | Linux, con Wine | `./build_windows_wine.sh [--with-tests]` |
 | macOS | un Mac | `PYTHON=python3.11 ./build.sh` |
 | macOS | Linux, con un Mac raggiungibile via SSH | `MAC_HOST=utente@mac.lan ./build_macos_remote.sh` |
-| macOS Apple Silicon | GitHub Actions | *Actions → build → Run workflow*, oppure push di un tag `v*` |
+| Windows, Linux e macOS Apple Silicon | GitHub Actions | *Actions → build → Run workflow*, oppure push di un tag `v*` |
 | tutto il possibile | Linux | `MAC_HOST=… ./build_all.sh` |
 
 Con `--skip-tests` `build.sh` salta la suite di test.
@@ -44,7 +44,12 @@ Con `--skip-tests` `build.sh` salta la suite di test.
 
 **Windows con Wine.** Produce un vero `pdfdesk.exe` con Python 3.11. Sotto Wine si può eseguire l'autotest della parte non grafica; la finestra richiede Windows, perché Qt usa librerie (`icuuc.dll`) che Wine non fornisce.
 
-**GitHub Actions.** Il workflow `.github/workflows/build.yml` compila e collauda solo macOS Apple Silicon e produce l'artefatto `pdfdesk-macos-arm64` (zip con `sblocca.sh`). Windows e Linux si compilano in locale. macOS Intel non si compila: `cryptography` 50 non ha pacchetti per macOS x86_64.
+**GitHub Actions.** Il workflow `.github/workflows/build.yml` compila e collauda tutti i pacchetti con `requirements.lock`:
+- **macOS Apple Silicon**: artefatto `pdfdesk-macos-arm64`, lo zip con `sblocca.sh`. macOS Intel non si compila: `cryptography` 50 non ha pacchetti per macOS x86_64.
+- **Windows**: l'eseguibile si compila e si collauda su Windows, con Python 3.11.9 (lo stesso della compilazione con Wine) e Ghostscript 10.02.1 verificato con SHA-256. La firma, l'installatore NSIS e lo zip si fanno su Linux con `build_installer.sh`. Risultato: artefatto `pdfdesk-windows`.
+- **Linux**: `build_linux.sh` produce l'artefatto `pdfdesk-linux` con tar.gz, .deb e .rpm. L'immagine AlmaLinux 9 resta nel registro `ghcr.io` del repository (`pdfdesk-build-el9`) e si ricompila solo quando cambiano `requirements.lock` o il Dockerfile.
+
+**Firma su GitHub.** La chiave privata non è nel repository. Per firmare i pacchetti Windows nella build di GitHub va salvata come secret `PDFDESK_SIGN_KEY` (*Settings → Secrets and variables → Actions → New repository secret*, con il contenuto di `packaging/signing/pdfdesk-sign.key`). Senza il secret i pacchetti Windows restano non firmati e il riepilogo della build lo segnala. Se la chiave non corrisponde a `pdfdesk-sign.cer`, la build si ferma.
 
 **macOS in VM.** Le licenze Apple consentono macOS virtualizzato solo su hardware Apple.
 
@@ -76,13 +81,13 @@ Usa la chiave privata `packaging/signing/pdfdesk-sign.key`, che non è nel repos
 
 ### Release su GitHub
 
-1. Compilare Windows e Linux (`./build_linux.sh`), creare lo zip Windows e `./make_sources.sh`; scrivere le note in `dist/RELEASE_NOTES-<versione>.md`.
-2. `./prepara_release.sh`: copia in `release/` le note, l'archivio dei sorgenti e le somme SHA-256 di Windows, Linux (tar.gz, .deb, .rpm) e sorgenti (`SHA256SUMS-parziale.txt`). La cartella `release/` va nel repository.
+1. Aggiornare la versione (`pdfdesk/__init__.py`, `packaging/windows/pdfdesk.nsi`), scrivere le note in `dist/RELEASE_NOTES-<versione>.md` e creare l'archivio dei sorgenti con `./make_sources.sh`.
+2. `./prepara_release.sh`: copia in `release/` le note e l'archivio dei sorgenti. La cartella `release/` va nel repository.
 3. Caricare il codice e avviare *Actions → build → Run workflow* con **pubblica** attivo (oppure `gh workflow run build.yml -f pubblica=true`).
-4. La build compila e collauda macOS, poi crea la Release come **bozza** `v<versione>`, con le note, lo zip macOS, i sorgenti e `SHA256SUMS-<versione>.txt` completo.
-5. Nella bozza si trascinano i cinque pacchetti Windows e Linux (setup, zip, tar.gz, .deb, .rpm) e si preme **Publish release**. Finché è una bozza la Release non è visibile e il controllo degli aggiornamenti non la segnala.
+4. La build compila e collauda Windows, Linux e macOS, poi crea la Release come **bozza** `v<versione>` con tutti i file: installatore e zip Windows, tar.gz, .deb e .rpm Linux, zip macOS, sorgenti e `SHA256SUMS-<versione>.txt`.
+5. Si controlla la bozza e si preme **Publish release**. Finché è una bozza la Release non è visibile e il controllo degli aggiornamenti non la segnala.
 
-La procedura si ferma con un errore, senza toccare nulla, se la Release della versione esiste già, se le note non sono della versione giusta o se l'archivio dei sorgenti non corrisponde alle somme.
+La procedura si ferma con un errore, senza toccare nulla, se la Release della versione esiste già, se le note non sono della versione giusta o se manca uno dei pacchetti. Le compilazioni locali (`build_linux.sh`, `build_windows_wine.sh`, `build_installer.sh`) restano utili per provare prima di una release.
 
 ## Test
 
