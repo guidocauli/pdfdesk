@@ -26,7 +26,9 @@ I pacchetti si trovano nella pagina [Releases](https://github.com/guidocauli/pdf
 | Sistema | File |
 |---|---|
 | Windows 10/11 (64 bit) | `pdfdesk-<versione>-windows-x86_64-setup.exe` (installatore) oppure `…-windows-x86_64.zip` (portatile) |
-| Linux x86_64 | `pdfdesk-<versione>-linux-x86_64.tar.gz` |
+| Linux x86_64: Debian, Ubuntu, Linux Mint | `pdfdesk_<versione>_amd64.deb` |
+| Linux x86_64: Fedora, RHEL/AlmaLinux/Rocky, openSUSE | `pdfdesk-<versione>-1.x86_64.rpm` |
+| Linux x86_64: tutte le distribuzioni (portatile) | `pdfdesk-<versione>-linux-x86_64.tar.gz` |
 | macOS Apple Silicon (M1 e successivi) | `pdfdesk-<versione>-macos-arm64.zip` |
 | Sorgenti | `pdfdesk-<versione>-sorgenti.tar.gz` |
 
@@ -49,6 +51,24 @@ Installazione silenziosa: `setup.exe /S [/CERT] [/OCR] [/D=C:\percorso]`.
 
 ### Linux
 
+PDFDesk funziona sulle distribuzioni con **glibc 2.34 o successiva**: Ubuntu 22.04+, Linux Mint 21+, Debian 12+, Fedora 35+, RHEL/AlmaLinux/Rocky 9+, openSUSE Leap 15.6 e Tumbleweed, Arch. Le distribuzioni più vecchie (per esempio Ubuntu 20.04, Debian 11, RHEL 8) non sono supportate: Qt 6.12 richiede glibc 2.34.
+
+**Pacchetto .deb** (Debian, Ubuntu, Linux Mint):
+
+```bash
+sudo apt install ./pdfdesk_<versione>_amd64.deb
+```
+
+**Pacchetto .rpm** (Fedora, RHEL/AlmaLinux/Rocky, openSUSE):
+
+```bash
+sudo dnf install ./pdfdesk-<versione>-1.x86_64.rpm      # openSUSE: sudo zypper install ./pdfdesk-…rpm
+```
+
+I pacchetti installano il programma in `/opt/pdfdesk`, il comando `pdfdesk`, la voce di menu con l'associazione ai PDF e le icone; `apt` e `dnf` installano anche le librerie di sistema necessarie. Per aggiornare si installa il pacchetto nuovo allo stesso modo; per rimuovere: `sudo apt remove pdfdesk` oppure `sudo dnf remove pdfdesk`.
+
+**Archivio portatile** (tutte le distribuzioni, anche senza privilegi di amministratore):
+
 ```bash
 tar xzf pdfdesk-<versione>-linux-x86_64.tar.gz
 cd pdfdesk-<versione>
@@ -56,7 +76,7 @@ cd pdfdesk-<versione>
 sudo ./install.sh --system   # per tutti gli utenti (/opt/pdfdesk)
 ```
 
-Lo script aggiunge la voce nel menu delle applicazioni, l'associazione ai PDF e le icone. Il file `pdfdesk.desktop.in` del pacchetto è il modello da cui lo script crea la voce del menu: non si apre direttamente. Per aggiornare si lancia `install.sh` del pacchetto nuovo. Per rimuovere: `~/.local/share/pdfdesk/uninstall.sh` (oppure `sudo /opt/pdfdesk/uninstall.sh --system`).
+`install.sh` aggiunge la voce nel menu delle applicazioni, l'associazione ai PDF e le icone. Il file `pdfdesk.desktop.in` del pacchetto è il modello da cui lo script crea la voce del menu: non si apre direttamente. Per aggiornare si lancia `install.sh` del pacchetto nuovo. Per rimuovere: `~/.local/share/pdfdesk/uninstall.sh` (oppure `sudo /opt/pdfdesk/uninstall.sh --system`). Se si passa dall'archivio al pacchetto .deb o .rpm, conviene prima rimuovere l'installazione fatta con `install.sh`: una voce di menu in `~/.local` ha la precedenza su quella del pacchetto.
 
 **Wayland e X11.**
 - In una sessione Wayland PDFDesk usa **Wayland nativo**, quindi le finestre restano nitide con qualsiasi scala; se Wayland non è disponibile passa da solo a X11. Con *Preferenze → Aspetto → Sistema grafico* si può forzare X11 (XWayland).
@@ -64,7 +84,7 @@ Lo script aggiunge la voce nel menu delle applicazioni, l'associazione ai PDF e 
 - Sui **compositor a tasselli** (niri, Hyprland, sway, river, i3) la dimensione della finestra la decide il compositor. La finestra principale si stringe fino a circa 300 pixel: i pulsanti e i controlli che non ci stanno passano nel menu «»» delle barre, e la barra di stato si accorcia.
 - I dialoghi galleggiano sopra la finestra e non superano mai lo schermo, nemmeno su schermi piccoli.
 
-Librerie di sistema richieste da Qt (di solito già presenti in un desktop):
+Librerie di sistema richieste da Qt con l'archivio portatile (di solito già presenti in un desktop; con .deb e .rpm le installa il gestore dei pacchetti):
 
 | Distribuzione | Pacchetti |
 |---|---|
@@ -336,8 +356,9 @@ python run_pdfdesk.py [file.pdf]
 Per creare gli eseguibili:
 
 ```bash
-./build.sh      # Linux e macOS: test, eseguibile, autotest e pacchetto in dist/
-build.bat       # Windows
+./build_linux.sh   # Linux, con Docker o Podman: tar.gz, .deb e .rpm compatibili con glibc 2.34+
+./build.sh         # macOS (e Linux per il solo sistema in uso): test, eseguibile, autotest e pacchetto in dist/
+build.bat          # Windows
 ```
 
 Tutte le piattaforme si compilano con **Python 3.11** e con le versioni esatte dei moduli in `requirements.lock`; `check_build_env.py` blocca la compilazione se qualcosa non corrisponde. Serve **Ghostscript**, che viene incluso nel pacchetto.

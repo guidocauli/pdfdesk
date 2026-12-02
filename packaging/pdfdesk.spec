@@ -66,7 +66,7 @@ def ghostscript_bundle():
     add("Resource", "Resource", skip="Font")
     add("lib", "lib")
     add("iccprofiles", "iccprofiles", ("/usr/share/color/icc/ghostscript",))
-    fonts = ["/usr/share/fonts/type1/urw-base35", "/usr/share/ghostscript/fonts", "/opt/homebrew/share/ghostscript/fonts",
+    fonts = ["/usr/share/fonts/type1/urw-base35", "/usr/share/fonts/urw-base35", "/usr/share/ghostscript/fonts", "/opt/homebrew/share/ghostscript/fonts",
              "/usr/local/share/ghostscript/fonts", os.path.join(root, "fonts"), os.path.join(root, "share", "ghostscript", "fonts")]
     for f in fonts:
         if os.path.isdir(f) and any(n.lower().endswith((".t1", ".pfb", ".otf", ".ttf")) for n in os.listdir(f)):
