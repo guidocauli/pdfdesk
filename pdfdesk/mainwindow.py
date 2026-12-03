@@ -2385,9 +2385,19 @@ class MainWindow(QMainWindow):
             return None
         doc = self.pdf
         self.view.begin_inline_text(pno, QRectF(rect.x0, rect.y0, rect.width, rect.height), dict(self.styles["text"]),
-                                    lambda p, r, text, st: self._commit_inline_text(doc, p, r, text, st))
+                                    lambda p, r, text, st: self._commit_inline_text(doc, p, r, text, st),
+                                    on_style=self._text_style_from_bar)
         self.msg(tr("Scrivi nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio."), 6000)
         return None
+
+    def _text_style_from_bar(self, st: dict) -> None:
+        """Lo stile scelto nella barra di formato resta per le caselle successive (e si vede nel pannello Proprietà)."""
+        cur = self.styles["text"]
+        for k in ("fontname", "fontsize", "style", "pen", "fill"):
+            if k in st:
+                cur[k] = st[k]
+        if TOOL_STYLE.get(self.tool) == "text":
+            self.props.load(cur)
 
     def _commit_inline_text(self, doc: PdfDocument, pno: int, r: QRectF, text: str, st: dict) -> None:
         if doc not in self.docs or not (0 <= pno < doc.page_count):
@@ -2632,19 +2642,44 @@ class MainWindow(QMainWindow):
             self.edit_text_annot(pno, xref)
 
     def edit_text_annot(self, pno: int, xref: int) -> None:
+        """Modifica una casella di testo esistente scrivendo direttamente nella casella, con la barra di formato
+        (carattere, corpo, stile, colori). La casella originale resta nascosta finché si scrive."""
         info = self.pdf.annot_info(pno, xref)
         if not info or info.type != T_FREETEXT:
             return
-        d = TextDialog(self, tr("Modifica casella di testo"), info.text, info.fontsize, info.fontname, info.text_color, info.fill,
-                       style=info.style)
-        if d.exec() != TextDialog.Accepted:
-            return
-        v = d.values()
-        nx = self.guard(self.pdf.set_props, pno, xref, text=v["text"], fontsize=v["fontsize"], fontname=v["fontname"],
-                        text_color=v["color"], fill=v["fill"], style=v["style"])
-        self.changed([pno])
-        if nx is not None:
-            self.view.select(pno, nx)
+        doc = self.pdf
+        r0 = fitz.Rect(info.rect)
+        style = {"fontname": info.fontname, "fontsize": info.fontsize, "style": info.style, "pen": info.text_color,
+                 "fill": info.fill, "width": info.width}
+
+        def close() -> None:
+            doc.hide_annot_temp(xref, False)
+            if doc is self.pdf:
+                self.view.refresh_page(pno)
+
+        def done(p: int, r: QRectF, text: str, st: dict) -> None:
+            doc.hide_annot_temp(xref, False)            # prima della modifica: l'annullamento ritrova la casella visibile
+            if not text.strip():                        # svuotata: la casella si elimina
+                if self.guard(doc.delete_annot, pno, xref) and doc is self.pdf:
+                    self.changed([pno])
+                return
+            changed = text != info.text or any(st.get(k) != style.get(k) for k in ("fontname", "fontsize", "style", "pen", "fill"))
+            nx = xref
+            if changed:
+                nx = self.guard(doc.set_props, pno, xref, text=text, fontsize=st["fontsize"], fontname=st["fontname"],
+                                text_color=st["pen"], fill=st.get("fill"), style=st.get("style", ""))
+            if nx is not None and r.height() > r0.height + 0.5:        # la casella è cresciuta con il testo
+                nx = self.guard(doc.set_rect, pno, nx, fitz.Rect(r0.x0, r0.y0, r0.x1, r0.y0 + r.height()))
+            if doc is self.pdf:
+                self.changed([pno])
+                if nx is not None:                                       # resta selezionata: si può spostare o ridimensionare
+                    QTimer.singleShot(0, lambda: self.view.select(pno, nx) if self.pdf is doc and not self.view.inline_active() else None)
+
+        doc.hide_annot_temp(xref, True)
+        self.view.refresh_page(pno)
+        self.view.begin_inline_text(pno, QRectF(r0.x0, r0.y0, r0.width, r0.height), style, done, text=info.text,
+                                    on_close=close, keep_empty=True)
+        self.msg(tr("Modifica nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio."), 6000)
 
     # ------------------------------------------------------------------ oggetti del contenuto (testo, immagini, grafica)
     _KIND = {"text": tr("blocco di testo"), "image": "immagine", "vector": tr("grafica vettoriale")}

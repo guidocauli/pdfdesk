@@ -1102,4 +1102,8 @@ EN = {
     "Il testo vincolante è quello delle sezioni 15 e 16 della licenza GNU AGPL versione 3.": "The binding text is that of sections 15 and 16 of the GNU AGPL version 3.",
     "Formattazione originale: {font}, {size} pt. Carattere, dimensione, colore e impaginazione restano quelli originali; cambiano solo se li modifichi qui.": "Original formatting: {font}, {size} pt. Font, size, colour and layout stay as in the original; they change only if you change them here.",
     "Scrivi nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio.": "Type in the box. To confirm: click outside the box, Esc or Ctrl+Enter.",
+    "Corpo del carattere": "Font size",
+    "Colore del testo": "Text colour",
+    "Colore dello sfondo": "Background colour",
+    "Modifica nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio.": "Edit in the box. To confirm: click outside the box, Esc or Ctrl+Enter.",
 }

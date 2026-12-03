@@ -169,15 +169,48 @@ class GuiTests(unittest.TestCase):
 
     def test_text_tool_double_click_edits_box(self):
         self._two_boxes()
-        from pdfdesk.dialogs import TextDialog
-        orig = TextDialog.exec
-        TextDialog.exec = lambda self_: (self_.edit.setPlainText("Uno modificato"), TextDialog.Accepted)[1]
-        try:
-            self.w.set_tool("text")
-            QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 150, 415)); wait(100)
-        finally: TextDialog.exec = orig
-        self.assertEqual(sorted(x.text for x in self.annots()), ["Due", "Uno modificato"])
-        self.assertFalse(self.v.inline_active())
+        self.w.set_tool("text")
+        QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 150, 415)); wait(100)
+        self.assertTrue(self.v.inline_active())                       # modifica diretta nella casella esistente
+        self.assertEqual(self.v._inline.text(), "Uno")
+        x = [a.xref for a in self.annots() if a.text == "Uno"][0]
+        self.assertTrue(self.w.pdf.doc.xref_get_key(x, "F")[1].isdigit() and int(self.w.pdf.doc.xref_get_key(x, "F")[1]) & 2)
+        self.type_in_box(" modificato")
+        bar = self.v._fbar
+        self.assertIsNotNone(bar); self.assertTrue(bar.isVisible())
+        bar.size.setValue(20); bar.styles_.btn["b"].setChecked(True); bar.font_.set_code("tiro", emit=True); wait(30)
+        QTest.keyClick(self.v, Qt.Key_Escape); wait(80)
+        a = {x.text: x for x in self.annots()}
+        self.assertEqual(sorted(a), ["Due", "Uno modificato"])
+        u = a["Uno modificato"]
+        self.assertEqual(u.fontsize, 20.0); self.assertIn("b", u.style); self.assertTrue(u.fontname.startswith("ti"))
+        self.assertNotEqual(int(self.w.pdf.doc.xref_get_key(u.xref, "F")[1] or 0) & 2, 2)   # di nuovo visibile
+        self.assertIsNone(self.v._fbar)
+        self.w.pdf.undo(); self.w.changed(None); wait(40)                                 # l'annullamento ritrova l'originale visibile
+        b = {x.text: x for x in self.annots()}["Uno"]
+        self.assertNotEqual(int(self.w.pdf.doc.xref_get_key(b.xref, "F")[1] or 0) & 2, 2)
+
+    def test_format_bar_new_box(self):
+        self.w.set_tool("text"); self.drag(0, (100, 500), (300, 530))
+        bar = self.v._fbar
+        self.assertTrue(bar.isVisible())
+        self.type_in_box("Formattato")
+        bar.size.setValue(16); bar.styles_.btn["i"].setChecked(True); bar.fill_on.setChecked(True); wait(30)
+        self.assertTrue(self.v.inline_active())                       # i clic sulla barra non chiudono la casella
+        self.type_in_box(" ancora")                                   # il fuoco torna al testo
+        QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 400, 700)); wait(80)
+        a = self.annots()[0]
+        self.assertEqual(a.text, "Formattato ancora"); self.assertEqual(a.fontsize, 16.0)
+        self.assertIn("i", a.style); self.assertIsNotNone(a.fill)
+        self.assertEqual(self.w.styles["text"]["fontsize"], 16.0)     # resta per le caselle successive
+
+    def test_inline_edit_empty_deletes_box(self):
+        self._two_boxes()
+        self.w.set_tool("text")
+        QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 150, 415)); wait(100)
+        for _ in range(5): QTest.keyClick(self.v, Qt.Key_Backspace)
+        QTest.keyClick(self.v, Qt.Key_Escape); wait(60)
+        self.assertEqual([x.text for x in self.annots()], ["Due"])
 
     def test_edit_existing_text(self):
         from pdfdesk.dialogs import TextDialog
@@ -986,6 +1019,9 @@ class CommentsStylesDoubleClickTests(unittest.TestCase):
                     cx, cy = inf.rect.x0 + 1, (inf.rect.y0 + inf.rect.y1) / 2           # sul bordo
                 QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(cx, cy)); wait(100)
                 self.assertEqual(self.w.tool, expected)
+                if expected == "text":                 # casella di testo: modifica diretta, poi resta selezionata
+                    self.assertTrue(self.v.inline_active())
+                    QTest.keyClick(self.v, Qt.Key_Escape); wait(60)
                 self.assertEqual(self.v.sel_xref, xref)
             # testo già presente nel PDF: strumento «Modifica testo»
             self.w.set_tool("select"); wait(30)

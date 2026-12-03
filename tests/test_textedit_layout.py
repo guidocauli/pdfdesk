@@ -75,6 +75,13 @@ class KeepLayoutTests(unittest.TestCase):
         top = [s for s in ss if s["origin"][1] < 300]
         self.assertTrue(all("Times" in s["font"] and abs(s["size"] - 12) < 0.1 for s in top))
 
+    def test_override_style_bold_italic(self):
+        blk = self.pd.text_block_at(0, (80, 100))
+        self.pd.replace_text_block_keep_layout(0, blk, blk["text"], fontname="helv", fontsize=13, style="bi")
+        top = [s for s in spans(self.pd.doc) if s["origin"][1] < 300]
+        self.assertTrue(all("Bold" in s["font"] and ("Oblique" in s["font"] or "Italic" in s["font"]) for s in top), [s["font"] for s in top])
+        self.assertTrue(all(abs(s["size"] - 13) < 0.1 for s in top))
+
     def test_move_text_spans_with_embedded_font(self):
         """Spostamento di riserva di un blocco con font incorporato: il font va registrato nella pagina (prima: errore)."""
         blk = self.pd.text_block_at(0, (80, 100))

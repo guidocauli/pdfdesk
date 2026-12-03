@@ -1751,6 +1751,21 @@ class PdfDocument:
         page.delete_annot(a)
         return True
 
+    def hide_annot_temp(self, xref: int, hidden: bool) -> None:
+        """Nasconde (o rimostra) un'annotazione solo per il disegno a schermo, mentre la si modifica sulla pagina:
+        cambia il flag /F senza creare un passo di annullamento; rimostrandola si rimette il valore originale."""
+        saved = self.__dict__.setdefault("_hidden_f", {})
+        if hidden:
+            if xref in saved:
+                return
+            t, v = self.doc.xref_get_key(xref, "F")
+            saved[xref] = v if t == "int" else None
+            flags = int(v) if t == "int" else 0
+            self.doc.xref_set_key(xref, "F", str(flags | fitz.PDF_ANNOT_IS_HIDDEN))
+        elif xref in saved:
+            v = saved.pop(xref)
+            self.doc.xref_set_key(xref, "F", v if v is not None else "null")
+
     def set_props(self, pno: int, xref: int, *, stroke=None, fill="__keep__", width=None, opacity=None,
                   text=None, fontsize=None, fontname=None, text_color=None, style=None) -> int:
         page = self.doc[pno]

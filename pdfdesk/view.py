@@ -270,14 +270,16 @@ class DocView(QGraphicsView):
         self._multi_boxes: list = []
         self.text_flow = True                     # selezione del testo a righe (Alt la inverte: ad area)
         self._inline: Optional[InlineTextEditor] = None   # casella di testo nuova in scrittura
+        self._fbar = None                                  # barra di formato della casella in scrittura
         self._pan_last: Optional[QPointF] = None
         self._found: list[QGraphicsRectItem] = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(25)
         self._timer.timeout.connect(self._update_visible)
-        self.verticalScrollBar().valueChanged.connect(lambda _: self._schedule())
-        self.horizontalScrollBar().valueChanged.connect(lambda _: self._schedule())
+        self.verticalScrollBar().valueChanged.connect(lambda _: (self._schedule(), self._place_format_bar()))
+        self.horizontalScrollBar().valueChanged.connect(lambda _: (self._schedule(), self._place_format_bar()))
+        self.zoomChanged.connect(lambda _z: self._place_format_bar())
         self._apply_transform()
 
     # ------------------------------------------------------------------ documento e layout
@@ -556,14 +558,52 @@ class DocView(QGraphicsView):
         self.clear_selection()
 
     # ------------------------------------------------------------------ casella di testo: scrittura diretta
-    def begin_inline_text(self, pno: int, rect: QRectF, style: dict, on_finish) -> None:
-        """Apre la scrittura diretta in una casella di testo nuova (rettangolo in coordinate della pagina)."""
+    def begin_inline_text(self, pno: int, rect: QRectF, style: dict, on_finish, text: str = "", on_style=None,
+                          on_close=None, keep_empty: bool = False) -> None:
+        """Apre la scrittura diretta in una casella di testo (rettangolo in coordinate della pagina), con la barra di
+        formato. `on_style(stile)`: a ogni modifica fatta dalla barra; `on_close()`: sempre, alla chiusura."""
         self.finish_inline(True)
         if not (0 <= pno < len(self.page_rects)):
             return
         self.clear_selection()
-        self._inline = InlineTextEditor(self.scene_, self.page_rects[pno].topLeft(), pno, rect, style, self._inline_done(on_finish))
+
+        def closed():
+            self._close_format_bar()
+            if on_close is not None:
+                on_close()
+        self._inline = InlineTextEditor(self.scene_, self.page_rects[pno].topLeft(), pno, rect, style, self._inline_done(on_finish),
+                                        text=text, on_close=closed, keep_empty=keep_empty)
+        from .format_bar import FormatBar
+        self._fbar = FormatBar(self.viewport(), style)
+        self._fbar.changed.connect(lambda st: self._bar_style(st, on_style))
+        self._place_format_bar()
         self.setFocus()
+
+    def _bar_style(self, st: dict, on_style) -> None:
+        if not self.inline_active():
+            return
+        self._inline.apply_style(st)
+        if on_style is not None:
+            on_style(dict(self._inline.style))
+        self._place_format_bar()
+        QTimer.singleShot(0, self._refocus_inline)        # dopo un clic sulla barra si continua a scrivere
+
+    def _refocus_inline(self) -> None:
+        if self.inline_active() and not (self._fbar is not None and self._fbar.font_.view().isVisible()):
+            self.setFocus()
+            self._inline.item.setFocus()
+
+    def _place_format_bar(self) -> None:
+        if self._fbar is None or not self.inline_active():
+            return
+        r = self._inline.frame.rect()
+        self._fbar.place(self.mapFromScene(r.topLeft()), self.mapFromScene(r.bottomLeft()))
+
+    def _close_format_bar(self) -> None:
+        if self._fbar is not None:
+            self._fbar.hide()
+            self._fbar.deleteLater()
+            self._fbar = None
 
     def _inline_done(self, on_finish):
         def done(pno, rect, text, style):

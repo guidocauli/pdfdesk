@@ -78,13 +78,16 @@ class InlineTextEditor:
     pagina (alto quanto il testo, se è cresciuto) e il testo; con testo vuoto non viene chiamata."""
 
     def __init__(self, scene, page_origin, pno: int, rect: QRectF, style: dict,
-                 on_finish: Callable[[int, QRectF, str, dict], None]) -> None:
+                 on_finish: Callable[[int, QRectF, str, dict], None], text: str = "",
+                 on_close: Optional[Callable[[], None]] = None, keep_empty: bool = False) -> None:
         self.scene = scene
         self.origin = page_origin                    # angolo della pagina in scena
         self.pno = pno
         self.rect = QRectF(rect)                     # coordinate della pagina
         self.style = dict(style)
         self.on_finish = on_finish
+        self.on_close = on_close            # chiamata sempre alla chiusura (anche senza conferma)
+        self.keep_empty = keep_empty        # casella esistente svuotata: on_finish riceve il testo vuoto
         self.done = False
         self.frame = QGraphicsRectItem()
         pen = QPen(QColor(30, 120, 230), 1, Qt.DashLine)
@@ -100,11 +103,16 @@ class InlineTextEditor:
         opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.item.document().setDefaultTextOption(opt)
         self.item.setTextInteractionFlags(Qt.TextEditorInteraction)
+        if text:
+            self.item.setPlainText(text)
         scene.addItem(self.item)
         self.apply_style(self.style)
         self.item.document().contentsChanged.connect(self._grow)
         self._place()
         self.item.setFocus(Qt.OtherFocusReason)
+        cur = self.item.textCursor()
+        cur.movePosition(QTextCursor.End)
+        self.item.setTextCursor(cur)
 
     # -------------------------------------------------------------- aspetto
     def apply_style(self, style: dict) -> None:
@@ -171,7 +179,11 @@ class InlineTextEditor:
         self.done = True
         data = (self.pno, QRectF(self.rect), self.text(), dict(self.style))
         self.remove()
-        if commit and data[2].strip():
-            self.on_finish(*data)
-            return data
-        return None
+        try:
+            if commit and (data[2].strip() or self.keep_empty):
+                self.on_finish(*data)
+                return data
+            return None
+        finally:
+            if self.on_close is not None:
+                self.on_close()
