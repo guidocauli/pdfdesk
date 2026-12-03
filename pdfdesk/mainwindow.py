@@ -1506,6 +1506,7 @@ class MainWindow(QMainWindow):
 
     def confirm_discard(self) -> bool:
         """Se il documento attivo ha modifiche non salvate chiede se salvarle."""
+        self.view.finish_inline(True)                # una casella di testo in scrittura fa parte del documento
         if self.pdf and self.pdf.modified:
             r = QMessageBox.question(self, tr("Modifiche non salvate"),
                                      tr("«{}» ha modifiche non salvate. Salvarle?").format(self._doc_label(self.pdf).lstrip('*')),
@@ -1517,6 +1518,7 @@ class MainWindow(QMainWindow):
         return True
 
     def closeEvent(self, e) -> None:
+        self.view.finish_inline(True)                # una casella di testo in scrittura fa parte del documento
         for i in range(len(self.docs) - 1, -1, -1):          # controlla tutte le schede con modifiche
             d = self.docs[i]
             if d.modified:
@@ -1675,6 +1677,7 @@ class MainWindow(QMainWindow):
         return "saveas" if c is b_as else "overwrite" if c is b_ow else "cancel"
 
     def save(self) -> bool:
+        self.view.finish_inline(True)                # una casella di testo in scrittura fa parte del documento
         if not self.pdf:
             return False
         if not self.pdf.path:
@@ -1714,6 +1717,7 @@ class MainWindow(QMainWindow):
         return True
 
     def save_as(self) -> bool:
+        self.view.finish_inline(True)                # una casella di testo in scrittura fa parte del documento
         if not self.pdf:
             return False
         default = self.pdf.path or os.path.join(settings().value("lastdir", os.path.expanduser("~")), "documento.pdf")
@@ -2291,8 +2295,7 @@ class MainWindow(QMainWindow):
             self.changed([pno])
 
     def _ctx_text(self, pno: int, p: QPointF) -> None:
-        if self.add_text_box(pno, fitz.Rect(p.x(), p.y(), p.x() + 200, p.y() + 40)) is not None:
-            self.changed([pno])
+        self.add_text_box(pno, fitz.Rect(p.x(), p.y(), p.x() + 200, p.y() + 40))
 
     def _ctx_image(self, pno: int, p: QPointF) -> None:
         if self.insert_image_at("image", pno, QRectF(p.x(), p.y(), 0, 0)) is not None:
@@ -2376,15 +2379,23 @@ class MainWindow(QMainWindow):
             self.view.select(pno, nx)
 
     def add_text_box(self, pno: int, rect: fitz.Rect):
-        st = self.styles["text"]
-        d = TextDialog(self, tr("Casella di testo"), "", st.get("fontsize", 12), st.get("fontname", "helv"), st["pen"], st.get("fill"),
-                       style=st.get("style", ""))
-        if d.exec() != TextDialog.Accepted or not d.values()["text"].strip():
+        """Casella di testo nuova: si scrive direttamente nella casella sulla pagina, con lo stile del pannello Proprietà
+        (modificabile anche durante la scrittura). La casella si crea alla conferma: restituisce sempre None."""
+        if not self.pdf:
             return None
-        v = d.values()
-        st.update({"pen": v["color"], "fill": v["fill"], "fontsize": v["fontsize"], "fontname": v["fontname"], "style": v["style"]})
-        return self.guard(self.pdf.add_text, pno, rect, v["text"], v["fontsize"], v["fontname"], v["color"], v["fill"], st.get("width", 0),
-                          v["style"])
+        doc = self.pdf
+        self.view.begin_inline_text(pno, QRectF(rect.x0, rect.y0, rect.width, rect.height), dict(self.styles["text"]),
+                                    lambda p, r, text, st: self._commit_inline_text(doc, p, r, text, st))
+        self.msg(tr("Scrivi nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio."), 6000)
+        return None
+
+    def _commit_inline_text(self, doc: PdfDocument, pno: int, r: QRectF, text: str, st: dict) -> None:
+        if doc not in self.docs or not (0 <= pno < doc.page_count):
+            return
+        x = self.guard(doc.add_text, pno, self._fz(r), text, st.get("fontsize", 12), st.get("fontname", "helv"), st["pen"],
+                       st.get("fill"), st.get("width", 0), st.get("style", ""))
+        if x is not None and doc is self.pdf:
+            self.changed([pno])
 
     def edit_text_at(self, pno: int, p: QPointF) -> None:
         blk = self.pdf.text_block_at(pno, (p.x(), p.y()))
@@ -2394,13 +2405,30 @@ class MainWindow(QMainWindow):
         self.edit_text_block(pno, blk)
 
     def edit_text_block(self, pno: int, blk: dict) -> None:
-        d = TextDialog(self, tr("Modifica testo del PDF"), blk["text"], blk["fontsize"], blk["fontname"], blk["color"], show_style=False)
+        orig_font = (blk.get("spans") or [{}])[0].get("font", "").split("+")[-1]
+        note = tr("Formattazione originale: {font}, {size} pt. Carattere, dimensione, colore e impaginazione restano quelli "
+                  "originali; cambiano solo se li modifichi qui.").format(font=orig_font or blk["fontname"], size=blk["fontsize"])
+        d = TextDialog(self, tr("Modifica testo del PDF"), blk["text"], blk["fontsize"], blk["fontname"], blk["color"],
+                       show_style=False, note=note)
+        f0, s0, st0 = d.font.code(), d.size.value(), d.styles_.style()       # valori iniziali, per capire cosa cambia l'utente
         if d.exec() != TextDialog.Accepted:
             return
         v = d.values()
-        if self.guard(self.pdf.replace_text_block, pno, blk["rect"], v["text"], v["fontsize"], v["fontname"], v["color"],
-                      None, v["style"]) is None:
-            pass
+        font_changed = v["fontname"] != f0 or v["style"] != st0
+        size_changed = abs(v["fontsize"] - s0) > 0.05
+        color_changed = any(abs(a - b) > 1 / 255 for a, b in zip(v["color"], blk["color"]))
+        if v["text"] == blk["text"] and not (font_changed or size_changed or color_changed):
+            return
+        done = None
+        if not any(k in v["style"] for k in "us"):          # sottolineato/barrato: solo con il motore HTML (sotto)
+            done = self.guard(self.pdf.replace_text_block_keep_layout, pno, blk, v["text"],
+                              v["fontname"] if font_changed else None, v["fontsize"] if size_changed else None,
+                              v["color"] if color_changed else None, v["style"] if font_changed else "")
+            if done is None:                                     # errore (già mostrato): il documento è com'era
+                return
+        if not done:                                             # blocco ruotato/obliquo, o sottolineato e barrato
+            self.guard(self.pdf.replace_text_block, pno, blk["rect"], v["text"], v["fontsize"], v["fontname"], v["color"],
+                       None, v["style"])
         self.changed([pno])
         self.msg(tr("Testo sostituito. Il vecchio testo è stato rimosso dal documento."))
 
@@ -2499,6 +2527,8 @@ class MainWindow(QMainWindow):
             for k, v in kw.items():
                 st["pen" if k == "stroke" else k] = v
             self.view.style = {"pen": st["pen"], "width": st["width"], "opacity": st.get("opacity", 1.0)}
+            if key == "text":
+                self.view.update_inline_style(st)          # casella in scrittura: lo stile cambia subito
 
     def on_transform(self, pno: int, xref: int, r: QRectF, resize: bool) -> None:
         nx = self.guard(self.pdf.set_rect, pno, xref, self._fz(r))

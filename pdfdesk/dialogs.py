@@ -507,13 +507,17 @@ class ThumbPanel(QListWidget):
 # ---------------------------------------------------------------------- testo
 class TextDialog(QDialog):
     def __init__(self, parent, title: str, text: str = "", fontsize: float = 12, fontname: str = "helv",
-                 color=(0, 0, 0), fill=None, show_style: bool = True, style: str = "") -> None:
+                 color=(0, 0, 0), fill=None, show_style: bool = True, style: str = "", note: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(520, 320)
         lay = QVBoxLayout(self)
         self.edit = QPlainTextEdit(text)
         lay.addWidget(self.edit, 1)
+        if note:
+            hint = QLabel(note); hint.setWordWrap(True)
+            hint.setStyleSheet("color: palette(mid);")
+            lay.addWidget(hint)
         row = QHBoxLayout()
         if not fontname.startswith("@"):                       # hebo, tiit… → carattere base + stile
             st = set(style)

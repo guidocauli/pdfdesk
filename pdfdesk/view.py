@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QGraphicsItem, QGraphicsPathItem, Q
                                QGraphicsScene, QGraphicsView)
 
 from .core import AnnotInfo, PdfDocument
+from .inline_text import InlineTextEditor
 
 GAP = 14.0
 MARGIN = 24.0
@@ -268,6 +269,7 @@ class DocView(QGraphicsView):
         self.multi: list = []                      # selezione multipla: voci {"kind": "annot"|"content", ...}
         self._multi_boxes: list = []
         self.text_flow = True                     # selezione del testo a righe (Alt la inverte: ad area)
+        self._inline: Optional[InlineTextEditor] = None   # casella di testo nuova in scrittura
         self._pan_last: Optional[QPointF] = None
         self._found: list[QGraphicsRectItem] = []
         self._timer = QTimer(self)
@@ -280,6 +282,7 @@ class DocView(QGraphicsView):
 
     # ------------------------------------------------------------------ documento e layout
     def set_document(self, doc: Optional[PdfDocument]) -> None:
+        self.finish_inline(True)                 # la casella in scrittura va nel documento a cui appartiene
         self.doc = doc
         self.clear_selection()
         self.reload()
@@ -287,6 +290,13 @@ class DocView(QGraphicsView):
 
     def reload(self) -> None:
         """Ricostruisce il layout (dopo operazioni sulle pagine)."""
+        if self._inline is not None:             # il layout cambia: la casella in scrittura si conferma subito dopo
+            ed, self._inline = self._inline, None
+            data = (ed.pno, QRectF(ed.rect), ed.text(), dict(ed.style))
+            cb = ed.on_finish
+            ed.finish(False)
+            if data[2].strip():
+                QTimer.singleShot(0, lambda: cb(*data))
         for it in list(self.scene_.items()):
             if it is not self._sel:
                 self.scene_.removeItem(it)
@@ -531,6 +541,7 @@ class DocView(QGraphicsView):
 
     # ------------------------------------------------------------------ strumenti
     def set_tool(self, tool: str) -> None:
+        self.finish_inline(True)
         self.tool = tool
         self._cancel_drag()
         if tool == "hand":
@@ -543,6 +554,35 @@ class DocView(QGraphicsView):
         if tool != "select":
             self._sel.hide_handles = True
         self.clear_selection()
+
+    # ------------------------------------------------------------------ casella di testo: scrittura diretta
+    def begin_inline_text(self, pno: int, rect: QRectF, style: dict, on_finish) -> None:
+        """Apre la scrittura diretta in una casella di testo nuova (rettangolo in coordinate della pagina)."""
+        self.finish_inline(True)
+        if not (0 <= pno < len(self.page_rects)):
+            return
+        self.clear_selection()
+        self._inline = InlineTextEditor(self.scene_, self.page_rects[pno].topLeft(), pno, rect, style, self._inline_done(on_finish))
+        self.setFocus()
+
+    def _inline_done(self, on_finish):
+        def done(pno, rect, text, style):
+            self._inline = None
+            on_finish(pno, rect, text, style)
+        return done
+
+    def inline_active(self) -> bool:
+        return self._inline is not None and not self._inline.done
+
+    def finish_inline(self, commit: bool = True) -> None:
+        """Conferma (o annulla) la casella di testo in scrittura, se c'è."""
+        ed, self._inline = self._inline, None
+        if ed is not None:
+            ed.finish(commit)
+
+    def update_inline_style(self, style: dict) -> None:
+        if self.inline_active():
+            self._inline.apply_style(style)
 
     # ------------------------------------------------------------------ rotazione col mouse
     def _sel_is_image(self) -> bool:
@@ -853,6 +893,11 @@ class DocView(QGraphicsView):
 
     # ------------------------------------------------------------------ mouse
     def contextMenuEvent(self, e) -> None:
+        if self.inline_active():                 # nella casella in scrittura: menu del testo (taglia, copia, incolla…)
+            if self._inline.contains(self.mapToScene(e.pos())):
+                return super().contextMenuEvent(e)
+            self.finish_inline(True)
+            return
         """Tasto destro: seleziona l'oggetto sotto il cursore (annotazione, poi contenuto del PDF) e chiede il menu contestuale."""
         if not self.doc:
             return
@@ -881,6 +926,12 @@ class DocView(QGraphicsView):
         if e.button() == Qt.MiddleButton:
             self._pan_last = e.position()
             self.viewport().setCursor(Qt.ClosedHandCursor)
+            return
+        if self.inline_active():
+            sp = self.mapToScene(e.position().toPoint())
+            if self._inline.contains(sp):        # dentro la casella: cursore e selezione del testo
+                return super().mousePressEvent(e)
+            self.finish_inline(True)             # fuori: la casella è confermata (il clic non fa altro)
             return
         if e.button() != Qt.LeftButton or self.tool == "hand":
             return super().mousePressEvent(e)
@@ -992,6 +1043,8 @@ class DocView(QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(d.y()))
             return
         d = self._drag
+        if d is None and self.inline_active():
+            return super().mouseMoveEvent(e)
         if d is None:
             if self._sel.rotate_mode and self.tool in ("select", "editobj"):
                 sp = self.mapToScene(e.position().toPoint())
@@ -1207,6 +1260,10 @@ class DocView(QGraphicsView):
         return True
 
     def mouseDoubleClickEvent(self, e) -> None:
+        if self.inline_active():                 # doppio clic nella casella: seleziona la parola
+            if self._inline.contains(self.mapToScene(e.position().toPoint())):
+                return super().mouseDoubleClickEvent(e)
+            return
         if self.tool in ("select", "editobj") and self.doc and e.button() == Qt.LeftButton:
             sp = self.mapToScene(e.position().toPoint())
             pno = self._page_at(sp, nearest=False)
@@ -1265,6 +1322,8 @@ class DocView(QGraphicsView):
         self._remove_ghost()
 
     def keyPressEvent(self, e) -> None:
+        if self.inline_active():                 # tutti i tasti vanno alla casella in scrittura
+            return super().keyPressEvent(e)
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.sel_page >= 0:
             self.deleteRequested.emit()
             return

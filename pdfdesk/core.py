@@ -919,7 +919,8 @@ class PdfDocument:
                 continue
             r = fitz.Rect(b["bbox"])
             if p in r + (-2, -2, 2, 2):
-                lines = [" ".join(s["text"] for s in l["spans"]).strip() for l in b["lines"]]
+                # gli span di una riga si uniscono senza aggiungere spazi (uno stile diverso spezza anche una parola)
+                lines = ["".join(s["text"] for s in l["spans"]).strip() for l in b["lines"]]
                 spans = [s for l in b["lines"] for s in l["spans"] if s["text"].strip()]
                 if not spans:
                     continue
@@ -933,6 +934,12 @@ class PdfDocument:
                                   "flags": sp["flags"], "color": sp["color"], "text": sp["text"], "dir": tuple(l["dir"])}
                                  for l in b["lines"] for sp in l["spans"] if sp["text"]]
                 info["page_rect"] = tuple(r)
+                # righe non vuote, nello stesso ordine del testo: servono a riscrivere il blocco con la stessa impaginazione
+                info["lines"] = [{"bbox": tuple(l["bbox"]), "dir": tuple(l["dir"]),
+                                  "spans": [{"origin": tuple(sp["origin"]), "size": float(sp["size"]), "font": sp["font"],
+                                             "flags": sp["flags"], "color": sp["color"], "text": sp["text"]}
+                                            for sp in l["spans"] if sp["text"]]}
+                                 for l in b["lines"] if "".join(s["text"] for s in l["spans"]).strip()]
                 if best is None or r.get_area() < best[0]:
                     best = (r.get_area(), info)
         return best[1] if best else None
@@ -954,7 +961,7 @@ class PdfDocument:
                 continue
             for ent_ in listed:
                 xref, ext, base = ent_[0], ent_[1], ent_[3]
-                if ext in ("ttf", "otf", "cff", "ttc") and (base.split("+")[-1] == key or base == key):
+                if ext in ("ttf", "otf", "cff", "ttc") and fonts.norm_name(base) == fonts.norm_name(key):
                     try:
                         _n2, _e2, _t2, buf = self.doc.extract_font(xref)
                         fo = fitz.Font(fontbuffer=buf)
@@ -1010,11 +1017,24 @@ class PdfDocument:
             color = (((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255)
             pt = fitz.Point(sp["origin"][0] + dx, sp["origin"][1] + dy)
             if ent["buf"] is not None:
-                page.insert_text(pt, sp["text"], fontsize=sp["size"], color=color, fontname="PdfdeskO%d" % (abs(hash(sp["font"])) % 10000),
-                                 fontbuffer=ent["buf"])
+                import zlib
+                fsel = {"kw": {"fontname": "PdfdeskO%d" % (zlib.crc32(sp["font"].encode()) % 100000)}, "buffer": ent["buf"]}
             else:
-                page.insert_text(pt, sp["text"], fontsize=sp["size"], color=color, fontname=ent["name"])
+                fsel = {"kw": {"fontname": ent["name"]}}
+            self._write_text(page, pt, sp["text"], sp["size"], color, fsel, tw)
         return True
+
+    @staticmethod
+    def _write_text(page: fitz.Page, pt, text: str, size: float, color, fsel: dict, registered: dict) -> None:
+        """Scrive testo con il font scelto: un font da buffer o da file va prima registrato nella pagina (una volta)."""
+        name = fsel["kw"]["fontname"]
+        if name not in registered and ("buffer" in fsel or "file" in fsel):
+            if "buffer" in fsel:
+                page.insert_font(fontname=name, fontbuffer=fsel["buffer"])
+            else:
+                page.insert_font(fontname=name, fontfile=fsel["file"])
+            registered[name] = True
+        page.insert_text(pt, text, fontsize=size, color=color, fontname=name)
 
     def replace_text_block(self, pno: int, rect, new_text: str, fontsize: float, fontname: str,
                            color: Color, dest=None, style: str = "") -> None:
@@ -1049,6 +1069,208 @@ class PdfDocument:
                 return
             size -= 0.5
         page.insert_textbox(r + (0, 0, 0, 200), new_text, fontsize=4, color=color, **kw)
+
+    # ------------------------------------------------------------------ modifica del testo che conserva l'impaginazione
+    def _font_source(self, page: fitz.Page, span_font: str, flags: int, text: str, cache: dict) -> dict:
+        """Font con cui riscrivere `text` come lo span originale, nell'ordine: il font incorporato nel PDF, lo stesso font
+        installato nel sistema, il font standard più simile. Si passa al successivo solo se mancano dei caratteri.
+        Restituisce {"kw": argomenti per insert_text, "font": fitz.Font per misurare}."""
+        import zlib
+        need = {c for c in text if not c.isspace()}
+        ent = cache.setdefault(span_font, {})
+        if "emb" not in ent:
+            ent["emb"] = None
+            try:
+                listed = page.get_fonts(full=True)
+            except Exception:
+                listed = []
+            for f in listed:
+                xref, ext, base = f[0], f[1], f[3]
+                if ext in ("ttf", "otf", "cff", "ttc") and fonts.norm_name(base) == fonts.norm_name(span_font):
+                    try:
+                        buf = self.doc.extract_font(xref)[3]
+                        if buf:
+                            ent["emb"] = (buf, fitz.Font(fontbuffer=buf))
+                            break
+                    except Exception:
+                        continue
+        if ent["emb"] is not None and all(ent["emb"][1].has_glyph(ord(c)) for c in need):
+            buf, fo = ent["emb"]
+            return {"kw": {"fontname": "PdfdeskE%d" % (zlib.crc32(span_font.encode()) % 100000)}, "buffer": buf, "font": fo}
+        if "sys" not in ent:
+            ent["sys"] = None
+            path = fonts.find_for_pdf_name(span_font)
+            if path:
+                try:
+                    ent["sys"] = (path, fitz.Font(fontfile=path))
+                except Exception:
+                    pass
+        if ent["sys"] is not None and all(ent["sys"][1].has_glyph(ord(c)) for c in need):
+            path, fo = ent["sys"]
+            return {"kw": {"fontname": "PdfdeskS%d" % (zlib.crc32(path.encode()) % 100000)}, "file": path, "font": fo}
+        code = _font_from_span(span_font, flags)
+        return {"kw": {"fontname": code}, "font": fitz.Font(code)}
+
+    @staticmethod
+    def _font_override(fontname: str, style: str = "") -> dict:
+        """Font scelto esplicitamente dall'utente (base-14 con grassetto/corsivo, oppure font personalizzato)."""
+        import zlib
+        if fonts.is_custom(fontname):
+            path = fonts.resolve(fontname)
+            if not path:
+                raise PdfError(tr("Font «{}» non disponibile.").format(fontname[1:]))
+            return {"kw": {"fontname": "PdfdeskF%d" % (zlib.crc32(path.encode()) % 100000)}, "file": path,
+                    "font": fitz.Font(fontfile=path)}
+        extra = ("b" if fontname.endswith(("bo", "bi")) else "") + ("i" if fontname.endswith(("it", "bi")) else "")
+        st = (style or "") + extra
+        base = textbox.base_code(fontname)
+        code = textbox._VARIANT[base][(1 if "b" in st else 0) + (2 if "i" in st else 0)]
+        return {"kw": {"fontname": code}, "font": fitz.Font(code)}
+
+    @staticmethod
+    def _block_align(lines: list, block: fitz.Rect, page_rect: Optional[fitz.Rect] = None) -> str:
+        """Allineamento del blocco dedotto dalle righe: left (anche giustificato o con rientro della prima riga),
+        right o center. Una riga sola è centrata se è corta e sta al centro della pagina (titoli)."""
+        if len(lines) < 2:
+            if page_rect is not None and block.width < 0.6 * page_rect.width and \
+                    abs((block.x0 + block.x1) / 2 - (page_rect.x0 + page_rect.x1) / 2) <= 2:
+                return "center"
+            return "left"
+        x0 = [l["bbox"][0] for l in lines]
+        x1 = [l["bbox"][2] for l in lines]
+        tol = 1.5
+        if max(x0) - min(x0) <= tol or (len(lines) > 2 and max(x0[1:]) - min(x0[1:]) <= tol):
+            return "left"
+        if max(x1) - min(x1) <= tol:
+            return "right"
+        cen = [(a + b) / 2 for a, b in zip(x0, x1)]
+        if max(cen) - min(cen) <= 3:                           # i bordi dei glifi spostano un po' il centro misurato
+            return "center"
+        return "left"
+
+    @staticmethod
+    def _wrap_line(text: str, fo: fitz.Font, size: float, avail: float) -> list[str]:
+        """A capo sulle parole quando la riga supera la larghezza disponibile (parole troppo lunghe: sui caratteri)."""
+        if avail <= size or fo.text_length(text, fontsize=size) <= avail:
+            return [text]
+        out: list[str] = []
+        cur = ""
+        for w in text.split(" "):
+            cand = w if not cur else cur + " " + w
+            if fo.text_length(cand, fontsize=size) <= avail:
+                cur = cand
+                continue
+            if cur:
+                out.append(cur)
+            cur = ""
+            while fo.text_length(w, fontsize=size) > avail and len(w) > 1:
+                k = len(w)
+                while k > 1 and fo.text_length(w[:k], fontsize=size) > avail:
+                    k -= 1
+                out.append(w[:k])
+                w = w[k:]
+            cur = w
+        if cur:
+            out.append(cur)
+        return out or [text]
+
+    def replace_text_block_keep_layout(self, pno: int, blk: dict, new_text: str, fontname: Optional[str] = None,
+                                       fontsize: Optional[float] = None, color: Optional[Color] = None, style: str = "") -> bool:
+        """Sostituisce il testo di un blocco conservandone l'aspetto: le righe rimaste uguali non si toccano; quelle cambiate
+        si riscrivono alla stessa posizione con lo stesso font (incorporato, o installato con lo stesso nome), corpo, colore
+        e allineamento; una riga più lunga va a capo con l'interlinea originale e le righe seguenti scendono.
+        `fontname`/`fontsize`/`color`: solo se l'utente li ha cambiati (valgono allora per tutto il blocco).
+        False se il blocco non si presta (pagina ruotata, testo non orizzontale): si usa allora replace_text_block."""
+        page = self.doc[pno]
+        lines = blk.get("lines") or []
+        if not lines or page.rotation or not blk.get("page_rect") or any(not l["spans"] for l in lines):
+            return False
+        if any(abs(l["dir"][0] - 1) > 1e-3 or abs(l["dir"][1]) > 1e-3 for l in lines):
+            return False
+        rgb = lambda c: (((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255)
+        block = fitz.Rect(blk["page_rect"])
+        orig = ["".join(s["text"] for s in l["spans"]).strip() for l in lines]
+        new = new_text.split("\n")
+        override = fontname is not None or fontsize is not None or color is not None
+        if not override and [t.strip() for t in new] == orig:
+            return True                                            # nessuna modifica: il documento resta com'è
+        n = len(lines)
+        base = [l["spans"][0]["origin"][1] for l in lines]
+        size0 = lines[0]["spans"][0]["size"]
+        gaps = sorted(b - a for a, b in zip(base, base[1:]) if b - a > 0.5)
+        spacing = gaps[len(gaps) // 2] if gaps else size0 * 1.2   # interlinea: la più comune nel blocco
+        if fontsize:
+            spacing *= float(fontsize) / size0
+        align = self._block_align(lines, block, page.rect)
+        left_rest = min(l["bbox"][0] for l in lines[1:]) if n > 1 else lines[0]["bbox"][0]
+        # larghezza utile: quella del blocco se è un paragrafo già spezzato in righe (almeno 3 righe, tutte piene tranne
+        # l'ultima); altrimenti (titoli, etichette, righe singole) fino al margine destro, presunto uguale al sinistro
+        # ma non oltre un pollice
+        widths = [l["bbox"][2] - l["bbox"][0] for l in lines]
+        paragraph = n >= 3 and all(w >= 0.85 * block.width for w in widths[:-1])
+        pr = page.rect
+        right_limit = block.x1 if paragraph else max(block.x1, pr.x1 - min(max(block.x0 - pr.x0, 18), 72))
+        cache: dict = {}
+        ov = self._font_override(fontname, style) if fontname else None
+        ops: list = []                                             # (x, y, testo, font, corpo, colore)
+        erase: list[int] = []
+        shift = 0.0
+        for i, t in enumerate(new):
+            ref = lines[min(i, n - 1)]
+            y = (base[i] if i < n else base[-1] + spacing * (i - n + 1)) + shift
+            same = not override and i < n and t.strip() == orig[i]
+            if same and abs(shift) < 0.01:
+                continue                                           # riga identica e al suo posto: non si tocca
+            if i < n:
+                erase.append(i)
+            if same:                                               # riga identica ma spostata in basso: se ne ricopiano gli span
+                for sp in ref["spans"]:
+                    if sp["text"].strip():
+                        f = self._font_source(page, sp["font"], sp["flags"], sp["text"], cache)
+                        ops.append((sp["origin"][0], sp["origin"][1] + shift, sp["text"], f, sp["size"], rgb(sp["color"])))
+                continue
+            text = t.strip()
+            if not text:
+                continue                                           # riga vuota: occupa il suo posto
+            sp0 = next(s for s in ref["spans"] if s["text"].strip())
+            size = float(fontsize) if fontsize else sp0["size"]
+            col = tuple(color) if color is not None else rgb(sp0["color"])
+            f = ov or self._font_source(page, sp0["font"], sp0["flags"], text, cache)
+            lx = ref["bbox"][0] if i < n else left_rest
+            if align == "left":
+                avail = right_limit - lx
+            elif align == "right":
+                avail = block.x1 - max(pr.x0 + 18, pr.x1 - right_limit) if not paragraph else block.width
+            else:
+                half = min((block.x0 + block.x1) / 2 - pr.x0, pr.x1 - (block.x0 + block.x1) / 2) - 18
+                avail = block.width if paragraph else max(block.width, 2 * half)
+            avail += 0.5
+            for k, seg in enumerate(self._wrap_line(text, f["font"], size, avail)):
+                if k:
+                    shift += spacing
+                w = f["font"].text_length(seg, fontsize=size)
+                x = lx if align == "left" else (block.x1 - w if align == "right" else (block.x0 + block.x1 - w) / 2)
+                ops.append((x, y + spacing * k, seg, f, size, col))
+        erase += list(range(len(new), n))                          # righe tolte dall'utente
+        if not ops and not erase:
+            return True
+        n0 = len(self._undo)
+        self._begin(tr("modifica testo"))
+        try:
+            self._mark_permanent()
+            for i in sorted(set(erase)):
+                # si cancella una fascia centrale della riga: tocca i suoi caratteri ma non quelli delle righe vicine
+                l, b = lines[i], base[i]
+                s = max(sp["size"] for sp in l["spans"])
+                self._erase(page, fitz.Rect(l["bbox"][0] - 0.5, b - 0.55 * s, l["bbox"][2] + 0.5, b - 0.15 * s), text=True)
+            registered: dict = {}
+            for x, y, text, f, size, col in ops:
+                self._write_text(page, fitz.Point(x, y), text, size, col, f, registered)
+        except Exception:
+            if len(self._undo) > n0:                               # fallito a metà: si torna allo stato precedente
+                self._replace_doc(self._undo.pop())
+            raise
+        return True
 
     @staticmethod
     def _insert_decorated(page: fitz.Page, r: fitz.Rect, text: str, size: float, color, path, kw: dict, style: str) -> None:

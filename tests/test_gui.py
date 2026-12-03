@@ -90,13 +90,24 @@ class GuiTests(unittest.TestCase):
         self.assertAlmostEqual(r2.width - r1.width, 50, delta=6); self.assertAlmostEqual(r2.height - r1.height, 30, delta=6)
         self.w.delete_selection(); wait(60); self.assertEqual(self.annots(), [])
 
+    def type_in_box(self, text):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+        for ch in text:
+            if ch.isascii():
+                QTest.keyClicks(self.v, ch)
+            else:                                    # QTest non simula i tasti non ASCII: evento con il solo testo
+                for t in (QEvent.KeyPress, QEvent.KeyRelease):
+                    QApplication.sendEvent(self.v, QKeyEvent(t, 0, Qt.NoModifier, ch))
+        wait(40)
+
     def test_text_box_and_edit(self):
-        from pdfdesk.dialogs import TextDialog
-        orig = TextDialog.exec
-        TextDialog.exec = lambda self_: (self_.edit.setPlainText("Ciao dal test àè"), TextDialog.Accepted)[1]
-        try:
-            self.w.set_tool("text"); self.drag(0, (100, 500), (320, 560))
-        finally: TextDialog.exec = orig
+        self.w.set_tool("text"); self.drag(0, (100, 500), (320, 560))
+        self.assertTrue(self.v.inline_active())                     # scrittura diretta nella casella, nessuna finestra
+        self.assertEqual(self.annots(), [])                          # la casella nasce alla conferma
+        self.type_in_box("Ciao dal test àè")
+        QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 400, 700)); wait(80)   # clic fuori: conferma
+        self.assertFalse(self.v.inline_active())
         a = self.annots(); self.assertEqual(a[0].type, T_FREETEXT); self.assertEqual(a[0].text, "Ciao dal test àè")
         self.w.set_tool("select")
         self.v.select(0, a[0].xref)
@@ -105,6 +116,35 @@ class GuiTests(unittest.TestCase):
         self.w.on_props_changed({"stroke": (1.0, 0.0, 0.0)}); wait(60)
         self.assertEqual(self.annots()[0].text_color, (1.0, 0.0, 0.0))
         self.w.grab().save(os.path.join(SHOT, "gui_text.png"))
+
+    def test_inline_text_box_keys_and_style(self):
+        self.w.set_tool("text"); self.drag(0, (100, 500), (300, 520))
+        self.type_in_box("x X")                                     # le scorciatoie a una lettera scrivono la lettera
+        self.assertEqual(self.w.tool, "text")
+        QTest.keyClick(self.v, Qt.Key_Backspace); QTest.keyClick(self.v, Qt.Key_Delete); wait(20)
+        self.type_in_box("Y")
+        self.w.on_props_changed({"fontsize": 18.0}); wait(30)      # stile cambiato mentre si scrive
+        self.assertAlmostEqual(self.v._inline.style["fontsize"], 18.0)
+        QTest.keyClick(self.v, Qt.Key_Return); self.type_in_box("seconda riga"); QTest.keyClick(self.v, Qt.Key_Return)
+        self.type_in_box("terza riga piuttosto lunga che va a capo da sola dentro la casella")
+        self.assertGreater(self.v._inline.rect.height(), 20)          # la casella cresce con il testo
+        QTest.keyClick(self.v, Qt.Key_Escape); wait(60)              # Esc conferma
+        a = self.annots(); self.assertEqual(len(a), 1)
+        self.assertTrue(a[0].text.startswith("x Y\nseconda riga\nterza riga"), a[0].text)
+        self.assertEqual(a[0].fontsize, 18.0)
+        self.assertGreater(a[0].rect.height, 40)
+
+    def test_inline_text_box_empty_and_tool_change(self):
+        self.w.set_tool("text"); self.drag(0, (100, 500), (300, 520))
+        QTest.keyClick(self.v, Qt.Key_Escape); wait(40)
+        self.assertEqual(self.annots(), [])                          # vuota: niente casella
+        self.w.set_tool("text"); self.drag(0, (100, 600), (300, 620)); self.type_in_box("al cambio di strumento")
+        self.w.set_tool("select"); wait(40)
+        self.assertEqual([x.text for x in self.annots()], ["al cambio di strumento"])
+        self.w.set_tool("text"); QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 100, 700)); wait(60)
+        self.assertTrue(self.v.inline_active())                       # clic semplice: casella di larghezza predefinita
+        self.type_in_box("salvata"); self.w.view.finish_inline(True); wait(40)
+        self.assertIn("salvata", [x.text for x in self.annots()])
 
     def test_edit_existing_text(self):
         from pdfdesk.dialogs import TextDialog

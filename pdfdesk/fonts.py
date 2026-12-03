@@ -156,6 +156,30 @@ def resolve(code: str | None) -> str | None:
         return _user.get(name) or _system.get(name)
 
 
+def norm_name(name: str) -> str:
+    """Nome di font confrontabile: senza prefisso del sottoinsieme, spazi, trattini e suffissi come MT/Regular/Book."""
+    import re
+    n = re.sub(r"[^a-z0-9]", "", (name or "").split("+")[-1].lower())
+    for suffix in ("mt", "ps", "regular", "roman", "book", "normal"):   # ArialMT, Calibri-Regular, DejaVu Sans Book…
+        if n.endswith(suffix) and len(n) > len(suffix) + 2:
+            n = n[: -len(suffix)]
+    return n
+
+
+def find_for_pdf_name(pdf_font: str) -> str | None:
+    """File del font installato (utente o sistema) con lo stesso nome del font usato nel PDF
+    (es. «ABCDEF+Calibri-Bold» → Calibri Bold), oppure None."""
+    want = norm_name(pdf_font)
+    if not want:
+        return None
+    with _lock:
+        for table in (_user, _system):
+            for name, path in table.items():
+                if norm_name(name) == want:
+                    return path
+    return None
+
+
 def choices() -> list[tuple[str, str]]:
     """Elenco (etichetta, codice): base-14, font dell'utente, font di sistema."""
     with _lock:
