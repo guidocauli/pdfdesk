@@ -3,6 +3,7 @@
 ## Correzioni
 - **Crash dopo un uso prolungato** (per esempio spostando molte volte una casella di testo): «Fatal Python error: deallocating None». Era un difetto di PySide6 6.12.0 con Python 3.11, che a ogni disegno dell'interfaccia perdeva un riferimento interno. Aggiornato a PySide6 6.12.1, che lo corregge; il programma ha anche una protezione nel caso il difetto ricomparisse.
 - **Caselle di testo che si spostavano insieme.** Con più caselle selezionate, trascinando dallo spazio vuoto fra di esse si spostavano tutte: ora la selezione multipla si sposta solo afferrando uno degli oggetti selezionati.
+- **Annulla dopo la modifica di una casella** che cresceva con il testo: servivano due annullamenti, ora la modifica è un solo passo.
 - **Strumento Casella su una casella esistente.** Trascinandola se ne creava una nuova sovrapposta: ora la casella esistente si afferra per spostarla o ridimensionarla.
 
 ## Novità

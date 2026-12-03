@@ -87,7 +87,7 @@ Usa la chiave privata `packaging/signing/pdfdesk-sign.key`, che non è nel repos
 4. La build compila e collauda Windows, Linux e macOS, poi crea la Release come **bozza** `v<versione>` con tutti i file: installatore e zip Windows, tar.gz, .deb e .rpm Linux, zip macOS, sorgenti e `SHA256SUMS-<versione>.txt`.
 5. Si controlla la bozza e si preme **Publish release**. Finché è una bozza la Release non è visibile e il controllo degli aggiornamenti non la segnala.
 
-La procedura si ferma con un errore, senza toccare nulla, se la Release della versione esiste già, se le note non sono della versione giusta o se manca uno dei pacchetti. Le compilazioni locali (`build_linux.sh`, `build_windows_wine.sh`, `build_installer.sh`) restano utili per provare prima di una release.
+Una bozza già esistente della stessa versione viene sostituita (per ricompilare dopo una correzione). La procedura si ferma con un errore, senza toccare nulla, se la Release della versione è già pubblicata, se le note non sono della versione giusta o se manca uno dei pacchetti. Le compilazioni locali (`build_linux.sh`, `build_windows_wine.sh`, `build_installer.sh`) restano utili per provare prima di una release.
 
 ## Test
 

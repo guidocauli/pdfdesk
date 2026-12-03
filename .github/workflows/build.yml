@@ -4,7 +4,8 @@
 #   windows-package  firma Authenticode, installatore NSIS e zip (su Linux, con gli stessi script del computer di sviluppo)
 #   linux-x64        tar.gz, .deb e .rpm con build_linux.sh (container AlmaLinux 9, glibc 2.34); l'immagine di compilazione
 #                    è conservata nel registro ghcr.io del repository e si ricostruisce solo quando cambiano lock o Dockerfile
-#   release          con «pubblica»: Release BOZZA (tag v<versione>, creato alla pubblicazione) con tutti i pacchetti,
+#   release          con «pubblica»: Release BOZZA (tag v<versione>, creato alla pubblicazione) con tutti i pacchetti;
+#                    una bozza già esistente della stessa versione viene sostituita, una Release pubblicata no;
 #                    release/pdfdesk-<versione>-sorgenti.tar.gz, le note release/RELEASE_NOTES.md e SHA256SUMS-<versione>.txt
 #
 # Firma Windows: la chiave privata non è nel repository. Se il secret PDFDESK_SIGN_KEY (contenuto di
@@ -205,8 +206,14 @@ jobs:
                    "pdfdesk_${VER}_amd64.deb" "pdfdesk-$VER-1.x86_64.rpm" "pdfdesk-$VER-macos-arm64.zip" "pdfdesk-$VER-sorgenti.tar.gz"; do
             test -f "$f" || { echo "::error::manca $f"; exit 1; }
           done
+          # una bozza della stessa versione si sostituisce (ricompilazione dopo una correzione); una Release pubblicata no
           if gh release view "v$VER" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::la Release v$VER esiste già (anche come bozza): non la sovrascrivo"; exit 1
+            if [ "$(gh release view "v$VER" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true" ]; then
+              gh release delete "v$VER" -R "$GITHUB_REPOSITORY" --yes
+              echo "Bozza precedente della v$VER sostituita." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::la Release v$VER è già pubblicata: non la sovrascrivo"; exit 1
+            fi
           fi
       - name: Somme SHA-256
         working-directory: out

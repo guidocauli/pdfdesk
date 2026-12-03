@@ -450,7 +450,16 @@ class DocView(QGraphicsView):
     def _visible_scene_rect(self) -> QRectF:
         return self.mapToScene(self.viewport().rect()).boundingRect()
 
+    def _doc_open(self) -> bool:
+        """Documento presente e non chiuso (un ridisegno a tempo può arrivare dopo la chiusura della scheda)."""
+        try:
+            return self.doc is not None and not self.doc.doc.is_closed
+        except Exception:
+            return False
+
     def _update_visible(self) -> None:
+        if not self._doc_open():
+            return
         if not self.doc or not self.page_rects:
             return
         vis = self._visible_scene_rect()

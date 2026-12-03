@@ -1106,4 +1106,5 @@ EN = {
     "Colore del testo": "Text colour",
     "Colore dello sfondo": "Background colour",
     "Modifica nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio.": "Edit in the box. To confirm: click outside the box, Esc or Ctrl+Enter.",
+    "modifica casella di testo": "edit text box",
 }

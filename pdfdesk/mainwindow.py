@@ -2664,12 +2664,15 @@ class MainWindow(QMainWindow):
                     self.changed([pno])
                 return
             changed = text != info.text or any(st.get(k) != style.get(k) for k in ("fontname", "fontsize", "style", "pen", "fill"))
+            grown = r.height() > r0.height + 0.5                       # la casella è cresciuta con il testo
             nx = xref
-            if changed:
-                nx = self.guard(doc.set_props, pno, xref, text=text, fontsize=st["fontsize"], fontname=st["fontname"],
-                                text_color=st["pen"], fill=st.get("fill"), style=st.get("style", ""))
-            if nx is not None and r.height() > r0.height + 0.5:        # la casella è cresciuta con il testo
-                nx = self.guard(doc.set_rect, pno, nx, fitz.Rect(r0.x0, r0.y0, r0.x1, r0.y0 + r.height()))
+            if changed or grown:
+                with doc.batch(tr("modifica casella di testo")):        # testo, stile e dimensioni: un solo passo di annulla
+                    if changed:
+                        nx = self.guard(doc.set_props, pno, xref, text=text, fontsize=st["fontsize"], fontname=st["fontname"],
+                                        text_color=st["pen"], fill=st.get("fill"), style=st.get("style", ""))
+                    if nx is not None and grown:
+                        nx = self.guard(doc.set_rect, pno, nx, fitz.Rect(r0.x0, r0.y0, r0.x1, r0.y0 + r.height()))
             if doc is self.pdf:
                 self.changed([pno])
                 if nx is not None:                                       # resta selezionata: si può spostare o ridimensionare

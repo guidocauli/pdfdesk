@@ -176,17 +176,19 @@ class GuiTests(unittest.TestCase):
         x = [a.xref for a in self.annots() if a.text == "Uno"][0]
         self.assertTrue(self.w.pdf.doc.xref_get_key(x, "F")[1].isdigit() and int(self.w.pdf.doc.xref_get_key(x, "F")[1]) & 2)
         self.type_in_box(" modificato")
+        QTest.keyClick(self.v, Qt.Key_Return); self.type_in_box("riga in piu che fa crescere la casella")   # cresce: anche set_rect
         bar = self.v._fbar
         self.assertIsNotNone(bar); self.assertTrue(bar.isVisible())
         bar.size.setValue(20); bar.styles_.btn["b"].setChecked(True); bar.font_.set_code("tiro", emit=True); wait(30)
         QTest.keyClick(self.v, Qt.Key_Escape); wait(80)
-        a = {x.text: x for x in self.annots()}
+        a = {x.text.split("\n")[0]: x for x in self.annots()}
         self.assertEqual(sorted(a), ["Due", "Uno modificato"])
         u = a["Uno modificato"]
+        self.assertGreater(u.rect.height, 30)
         self.assertEqual(u.fontsize, 20.0); self.assertIn("b", u.style); self.assertTrue(u.fontname.startswith("ti"))
         self.assertNotEqual(int(self.w.pdf.doc.xref_get_key(u.xref, "F")[1] or 0) & 2, 2)   # di nuovo visibile
         self.assertIsNone(self.v._fbar)
-        self.w.pdf.undo(); self.w.changed(None); wait(40)                                 # l'annullamento ritrova l'originale visibile
+        self.w.pdf.undo(); self.w.changed(None); wait(40)                                 # UN annullamento ritrova l'originale visibile
         b = {x.text: x for x in self.annots()}["Uno"]
         self.assertNotEqual(int(self.w.pdf.doc.xref_get_key(b.xref, "F")[1] or 0) & 2, 2)
 
