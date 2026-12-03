@@ -65,6 +65,23 @@ def _attach_console() -> None:
         pass
 
 
+def _pin_none() -> None:
+    """Python 3.11: rende None di fatto immortale, come fa Python 3.12.
+
+    Alcune versioni di PySide6 (6.12.0, e in passato PYSIDE-2660) restituiscono None dai metodi Qt senza contarne il
+    riferimento: con l'uso il contatore di None scende fino a zero e Python termina con «deallocating None». Un contatore
+    molto alto rende innocua una perdita del genere. Da Python 3.12 None è immortale e non serve."""
+    if sys.version_info >= (3, 12):
+        return
+    try:
+        import ctypes
+        ref = ctypes.c_ssize_t.from_address(id(None))        # ob_refcnt è il primo campo di ogni oggetto
+        if 0 < ref.value < (1 << 40):
+            ref.value += 1 << 40
+    except Exception:
+        pass
+
+
 def main(argv=None) -> int:
     import multiprocessing
     multiprocessing.freeze_support()           # eseguibili congelati: i processi figli non devono riaprire il programma
@@ -104,6 +121,7 @@ def main(argv=None) -> int:
             i18n.set_language("it")
     elif not cpucheck.ensure_supported():      # Qt 6 su Linux richiede x86-64-v2: meglio un messaggio che un crash
         return 3
+    _pin_none()
     if args.selftest:
         from .selftest import run
         return run()

@@ -146,6 +146,39 @@ class GuiTests(unittest.TestCase):
         self.type_in_box("salvata"); self.w.view.finish_inline(True); wait(40)
         self.assertIn("salvata", [x.text for x in self.annots()])
 
+    def _two_boxes(self):
+        for (a, b, t) in (((100, 400), (260, 430), "Uno"), ((100, 470), (260, 500), "Due")):
+            self.w.set_tool("text"); self.drag(0, a, b); self.type_in_box(t); QTest.keyClick(self.v, Qt.Key_Escape); wait(40)
+        return {x.text: x.rect for x in self.annots()}
+
+    def test_text_boxes_stay_independent(self):
+        r0 = self._two_boxes()
+        self.w.set_tool("select"); self.drag(0, (60, 380), (300, 520))
+        self.assertEqual(len(self.v.multi), 2)
+        self.drag(0, (180, 450), (180, 650))                       # dallo spazio vuoto fra le caselle: non si spostano
+        self.assertEqual({x.text: x.rect for x in self.annots()}, r0)
+        self.w.set_tool("text"); self.drag(0, (150, 415), (150, 600))   # strumento Casella: afferra la casella esistente
+        r = {x.text: x.rect for x in self.annots()}
+        self.assertEqual(len(r), 2); self.assertFalse(self.v.inline_active())
+        self.assertAlmostEqual(r["Uno"].y0 - r0["Uno"].y0, 185, delta=3); self.assertEqual(r["Due"], r0["Due"])
+        content = self.w.pdf.page(0).read_contents()
+        for i in range(40):                                            # molti spostamenti: niente crash, pagina intatta
+            self.drag(0, (150, 600 + (i % 2) * 20), (150, 620 - (i % 2) * 20), steps=2)
+        self.assertEqual(self.w.pdf.page(0).read_contents(), content)
+        self.assertEqual(len(self.annots()), 2)
+
+    def test_text_tool_double_click_edits_box(self):
+        self._two_boxes()
+        from pdfdesk.dialogs import TextDialog
+        orig = TextDialog.exec
+        TextDialog.exec = lambda self_: (self_.edit.setPlainText("Uno modificato"), TextDialog.Accepted)[1]
+        try:
+            self.w.set_tool("text")
+            QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 150, 415)); wait(100)
+        finally: TextDialog.exec = orig
+        self.assertEqual(sorted(x.text for x in self.annots()), ["Due", "Uno modificato"])
+        self.assertFalse(self.v.inline_active())
+
     def test_edit_existing_text(self):
         from pdfdesk.dialogs import TextDialog
         orig = TextDialog.exec

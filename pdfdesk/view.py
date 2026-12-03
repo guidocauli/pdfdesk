@@ -946,9 +946,16 @@ class DocView(QGraphicsView):
                 self._ctrl_click(sp, pno)
                 return
             if self.multi and self._sel.isVisible() and self.sel_page == pno and self._sel.rect.contains(sp):
-                self._drag = {"kind": "mmove", "start": sp, "orig": QRectF(self._sel.rect), "page": pno, "moved": False,
-                              "boxes": [QRectF(b.rect()) for b in self._multi_boxes]}
-                return
+                # la selezione multipla si sposta solo afferrando uno dei suoi oggetti: dallo spazio vuoto fra gli oggetti,
+                # o da un oggetto non selezionato, parte un'azione nuova (altrimenti oggetti separati si «riuniscono»)
+                hit = self._hit_item(pno, sp, content=(t == "editobj"))
+                if hit is not None and self._item_key(hit) in {self._item_key(i) for i in self.multi}:
+                    self._drag = {"kind": "mmove", "start": sp, "orig": QRectF(self._sel.rect), "page": pno, "moved": False,
+                                  "boxes": [QRectF(b.rect()) for b in self._multi_boxes]}
+                    return
+                self.clear_selection()
+        if t == "text" and self._text_box_press(sp, pno):
+            return
         if t == "select":
             self._press_select(sp, pno)
         elif t == "editobj":
@@ -1000,6 +1007,21 @@ class DocView(QGraphicsView):
                 self.fieldClicked.emit(pno, f.xref)
         elif t in CLICK_TOOLS:
             self.pointClicked.emit(t, pno, self._local(pno, sp))
+
+    def _text_box_press(self, sp: QPointF, pno: int) -> bool:
+        """Strumento Casella: su una casella di testo esistente (o sulla sua selezione) la si afferra per spostarla o
+        ridimensionarla invece di crearne una nuova sopra. True se il clic è stato usato così."""
+        if self._sel.isVisible() and self.sel_page == pno and self.sel_info is not None and \
+                (self._sel.hit_handle(sp) or self._sel.rect.contains(sp)):
+            self._press_select(sp, pno)
+            return True
+        loc = self._local(pno, sp, clamp=False)
+        x = self.doc.annot_at(pno, (loc.x(), loc.y()))
+        info = self.doc.annot_info(pno, x) if x is not None else None
+        if info is None or info.type != fitz.PDF_ANNOT_FREE_TEXT:
+            return False
+        self._press_select(sp, pno)
+        return True
 
     def _press_select(self, sp: QPointF, pno: int) -> None:
         if self._sel.rotate_mode:
@@ -1264,6 +1286,17 @@ class DocView(QGraphicsView):
             if self._inline.contains(self.mapToScene(e.position().toPoint())):
                 return super().mouseDoubleClickEvent(e)
             return
+        if self.tool == "text" and self.doc and e.button() == Qt.LeftButton:   # strumento Casella: modifica una casella esistente
+            sp = self.mapToScene(e.position().toPoint())
+            pno = self._page_at(sp, nearest=False)
+            if pno >= 0:
+                l = self._local(pno, sp, clamp=False)
+                x = self.doc.annot_at(pno, (l.x(), l.y()))
+                info = self.doc.annot_info(pno, x) if x is not None else None
+                if info is not None and info.type == fitz.PDF_ANNOT_FREE_TEXT:
+                    self._drag = None
+                    self.annotDoubleClicked.emit(pno, x)
+                    return
         if self.tool in ("select", "editobj") and self.doc and e.button() == Qt.LeftButton:
             sp = self.mapToScene(e.position().toPoint())
             pno = self._page_at(sp, nearest=False)
