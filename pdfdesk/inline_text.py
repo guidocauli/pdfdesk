@@ -67,7 +67,13 @@ class _TextItem(QGraphicsTextItem):
         super().paint(painter, option, widget)
 
     def keyPressEvent(self, e) -> None:
-        if e.key() == Qt.Key_Escape or (e.key() in (Qt.Key_Return, Qt.Key_Enter) and e.modifiers() & Qt.ControlModifier):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if e.modifiers() & (Qt.AltModifier | Qt.ShiftModifier):    # Alt+Invio (o Maiusc+Invio): nuova riga
+                self.textCursor().insertBlock()
+                return
+            self._owner.finish(True)                                    # Invio (anche Ctrl+Invio): conferma
+            return
+        if e.key() == Qt.Key_Escape:
             self._owner.finish(True)
             return
         super().keyPressEvent(e)
@@ -78,8 +84,11 @@ class InlineTextEditor:
     pagina (alto quanto il testo, se è cresciuto) e il testo; con testo vuoto non viene chiamata."""
 
     def __init__(self, scene, page_origin, pno: int, rect: QRectF, style: dict,
-                 on_finish: Callable[[int, QRectF, str, dict], None], text: str = "",
-                 on_close: Optional[Callable[[], None]] = None, keep_empty: bool = False) -> None:
+                 on_finish: Optional[Callable[[int, QRectF, str, dict], None]] = None, text: str = "",
+                 on_close: Optional[Callable[[], None]] = None, keep_empty: bool = False,
+                 editable: bool = True, fit: bool = True) -> None:
+        """`fit`: l'altezza segue il testo (minimo una riga); altrimenti l'altezza iniziale è il minimo e la casella
+        cresce soltanto. `editable=False`: anteprima di sola lettura (spostamento e ridimensionamento di una casella)."""
         self.scene = scene
         self.origin = page_origin                    # angolo della pagina in scena
         self.pno = pno
@@ -88,10 +97,17 @@ class InlineTextEditor:
         self.on_finish = on_finish
         self.on_close = on_close            # chiamata sempre alla chiusura (anche senza conferma)
         self.keep_empty = keep_empty        # casella esistente svuotata: on_finish riceve il testo vuoto
+        self.editable = editable
+        self.fit = fit
+        self.min_h = 0.0 if fit else float(rect.height())
         self.done = False
         self.frame = QGraphicsRectItem()
-        pen = QPen(QColor(30, 120, 230), 1, Qt.DashLine)
-        pen.setCosmetic(True)
+        if editable:
+            pen = QPen(QColor(30, 120, 230), 1, Qt.DashLine)
+            pen.setCosmetic(True)
+        else:                                # anteprima: il bordo vero della casella (se ce l'ha)
+            w = float(style.get("width", 0) or 0)
+            pen = QPen(QColor.fromRgbF(*(style.get("stroke") or style.get("pen") or (0, 0, 0))), w) if w > 0 else QPen(Qt.NoPen)
         self.frame.setPen(pen)
         self.frame.setZValue(70)
         scene.addItem(self.frame)
@@ -102,17 +118,21 @@ class InlineTextEditor:
         opt = QTextOption()
         opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.item.document().setDefaultTextOption(opt)
-        self.item.setTextInteractionFlags(Qt.TextEditorInteraction)
+        self.item.setTextInteractionFlags(Qt.TextEditorInteraction if editable else Qt.NoTextInteraction)
+        self.item.setCursor(Qt.IBeamCursor if editable else Qt.ClosedHandCursor)
         if text:
             self.item.setPlainText(text)
         scene.addItem(self.item)
         self.apply_style(self.style)
         self.item.document().contentsChanged.connect(self._grow)
         self._place()
-        self.item.setFocus(Qt.OtherFocusReason)
-        cur = self.item.textCursor()
-        cur.movePosition(QTextCursor.End)
-        self.item.setTextCursor(cur)
+        if editable:
+            self.item.setFocus(Qt.OtherFocusReason)
+            cur = self.item.textCursor()
+            cur.movePosition(QTextCursor.End)
+            self.item.setTextCursor(cur)
+        else:
+            self.frame.setOpacity(0.85); self.item.setOpacity(0.85)
 
     # -------------------------------------------------------------- aspetto
     def apply_style(self, style: dict) -> None:
@@ -153,12 +173,36 @@ class InlineTextEditor:
         self.item.setPos(r.left() + pad, r.top() + pad + getattr(self, "dy", 0.0))
         self.item.setTextWidth(max(10.0, r.width() - 2 * pad) * SCALE)
 
-    def _grow(self) -> None:
+    def content_height(self) -> float:
         pad = getattr(self, "pad", 0.0)
-        need = self.item.document().size().height() / SCALE + 2 * pad + max(0.0, getattr(self, "dy", 0.0))
-        if need > self.rect.height() + 0.5:
+        return self.item.document().size().height() / SCALE + 2 * pad + max(0.0, getattr(self, "dy", 0.0)) + 0.5
+
+    def _grow(self) -> None:
+        """Altezza: quella del testo (almeno una riga) se `fit`; altrimenti cresce soltanto, a partire da quella iniziale."""
+        if not hasattr(self, "fit"):
+            return
+        need = max(self.content_height(), self.min_h)
+        if (self.fit and abs(need - self.rect.height()) > 0.25) or need > self.rect.height() + 0.5:
             self.rect.setHeight(need)
             self._place()
+
+    def set_scene_rect(self, r: QRectF) -> None:
+        """Nuovo rettangolo (coordinate della scena): il testo scorre alla nuova larghezza, senza deformarsi."""
+        self.rect = QRectF(r).translated(-self.origin)
+        if not self.fit:
+            self.min_h = self.rect.height()
+        self._place()
+        if self.editable:
+            self._grow()
+
+    def set_width(self, x0: float, x1: float) -> None:
+        """Larghezza nuova (coordinate della pagina), da un bordo trascinato durante la scrittura."""
+        x0, x1 = min(x0, x1), max(x0, x1)
+        if x1 - x0 < 12:
+            return
+        self.rect.setLeft(x0); self.rect.setRight(x1)
+        self._place()
+        self._grow()
 
     # -------------------------------------------------------------- stato
     def contains(self, scene_pt) -> bool:
@@ -180,7 +224,7 @@ class InlineTextEditor:
         data = (self.pno, QRectF(self.rect), self.text(), dict(self.style))
         self.remove()
         try:
-            if commit and (data[2].strip() or self.keep_empty):
+            if commit and self.on_finish is not None and (data[2].strip() or self.keep_empty):
                 self.on_finish(*data)
                 return data
             return None

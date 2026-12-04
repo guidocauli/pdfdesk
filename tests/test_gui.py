@@ -125,7 +125,7 @@ class GuiTests(unittest.TestCase):
         self.type_in_box("Y")
         self.w.on_props_changed({"fontsize": 18.0}); wait(30)      # stile cambiato mentre si scrive
         self.assertAlmostEqual(self.v._inline.style["fontsize"], 18.0)
-        QTest.keyClick(self.v, Qt.Key_Return); self.type_in_box("seconda riga"); QTest.keyClick(self.v, Qt.Key_Return)
+        QTest.keyClick(self.v, Qt.Key_Return, Qt.AltModifier); self.type_in_box("seconda riga"); QTest.keyClick(self.v, Qt.Key_Return, Qt.AltModifier)
         self.type_in_box("terza riga piuttosto lunga che va a capo da sola dentro la casella")
         self.assertGreater(self.v._inline.rect.height(), 20)          # la casella cresce con il testo
         QTest.keyClick(self.v, Qt.Key_Escape); wait(60)              # Esc conferma
@@ -133,6 +133,62 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(a[0].text.startswith("x Y\nseconda riga\nterza riga"), a[0].text)
         self.assertEqual(a[0].fontsize, 18.0)
         self.assertGreater(a[0].rect.height, 40)
+
+    def test_inline_one_line_enter_and_edge_reflow(self):
+        self.w.styles["text"].update({"fontsize": 12.0, "fontname": "helv", "style": ""})
+        self.w.set_tool("text")
+        self.assertEqual(self.v.viewport().cursor().shape(), Qt.CrossCursor)      # mirino
+        self.drag(0, (100, 500), (260, 620))                                       # trascinamento: conta la larghezza
+        ed = self.v._inline
+        self.assertLess(ed.rect.height(), 20)                                      # una riga
+        self.assertAlmostEqual(ed.rect.width(), 160, delta=1)
+        self.type_in_box("testo che diventa lungo e deve andare a capo nella casella stretta")
+        h1 = ed.rect.height(); self.assertGreater(h1, 20)                         # il testo fluisce: la casella cresce
+        r = ed.frame.rect()
+        vp = self.v.viewport()
+        a = self.v.mapFromScene(QPointF(r.right(), r.center().y()))
+        b = self.v.mapFromScene(QPointF(r.right() + 250, r.center().y()))
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, a); QTest.mouseMove(vp, b); QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, b); wait(60)
+        self.assertTrue(self.v.inline_active())                                    # il bordo non chiude la casella
+        self.assertGreater(ed.rect.width(), 380); self.assertLess(ed.rect.height(), h1)   # più larga: meno righe
+        self.assertAlmostEqual(ed.item.scale() * 16, 1.0, places=6)               # testo non deformato
+        QTest.keyClick(self.v, Qt.Key_Return); wait(60)                            # Invio conferma
+        self.assertFalse(self.v.inline_active())
+        a = self.annots()[0]
+        self.assertEqual(a.text, "testo che diventa lungo e deve andare a capo nella casella stretta")
+        self.assertGreater(a.rect.width, 380); self.assertLess(a.rect.height, h1)
+
+    def test_text_box_drag_preview_is_box_only_and_reflows(self):
+        x = self.w.pdf.add_text(0, fitz.Rect(100, 150, 260, 200), "Casella sopra il testo della pagina da spostare", 12,
+                                "helv", (0, 0, 0), None, 0, "")
+        self.w.changed([0]); wait(80)
+        self.w.set_tool("select")
+        vp = self.v.viewport()
+        a, b = self.vp(0, 150, 160), self.vp(0, 150, 400)
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, a)
+        for i in range(1, 5):
+            QTest.mouseMove(vp, QPoint(a.x(), a.y() + (b.y() - a.y()) * i // 4)); wait(10)
+        tg = self.v._tghost
+        self.assertIsNotNone(tg)                                  # anteprima viva (non un ritaglio della pagina)
+        self.assertIsNone(self.v._ghost)
+        self.assertTrue(int(self.w.pdf.doc.xref_get_key(x, "F")[1]) & 2)   # la casella vera è nascosta durante il trascinamento
+        QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, b); wait(80)
+        self.assertIsNone(self.v._tghost)
+        inf = self.w.pdf.annot_info(0, x)
+        self.assertAlmostEqual(inf.rect.y0, 390, delta=3)
+        self.assertFalse(int(self.w.pdf.doc.xref_get_key(inf.xref, "F")[1] or 0) & 2)
+        # ridimensionamento: il testo scorre alla nuova larghezza
+        self.v.select(0, inf.xref); wait(30)
+        r = self.v._sel.rect
+        h = QPointF(r.right(), r.center().y()); p0 = self.v.mapFromScene(h); p1 = self.v.mapFromScene(h + QPointF(-80, 0))
+        QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, p0); QTest.mouseMove(vp, QPoint((p0.x() + p1.x()) // 2, p0.y())); QTest.mouseMove(vp, p1); wait(30)
+        ed = self.v._tghost[0]
+        self.assertAlmostEqual(ed.rect.width(), r.width() - 80, delta=2)
+        self.assertAlmostEqual(ed.item.textWidth() / 16, ed.rect.width(), delta=1)   # testo rifluito, non scalato
+        self.assertAlmostEqual(ed.item.transform().m11(), 1.0, places=6)
+        QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, p1); wait(80)
+        self.assertEqual(self.w.pdf.annot_info(0, self.v.sel_xref if self.v.sel_xref > 0 else inf.xref).text,
+                         "Casella sopra il testo della pagina da spostare")
 
     def test_inline_text_box_empty_and_tool_change(self):
         self.w.set_tool("text"); self.drag(0, (100, 500), (300, 520))
@@ -176,7 +232,7 @@ class GuiTests(unittest.TestCase):
         x = [a.xref for a in self.annots() if a.text == "Uno"][0]
         self.assertTrue(self.w.pdf.doc.xref_get_key(x, "F")[1].isdigit() and int(self.w.pdf.doc.xref_get_key(x, "F")[1]) & 2)
         self.type_in_box(" modificato")
-        QTest.keyClick(self.v, Qt.Key_Return); self.type_in_box("riga in piu che fa crescere la casella")   # cresce: anche set_rect
+        QTest.keyClick(self.v, Qt.Key_Return, Qt.AltModifier); self.type_in_box("riga in piu che fa crescere la casella")   # cresce: anche set_rect
         bar = self.v._fbar
         self.assertIsNotNone(bar); self.assertTrue(bar.isVisible())
         bar.size.setValue(20); bar.styles_.btn["b"].setChecked(True); bar.font_.set_code("tiro", emit=True); wait(30)

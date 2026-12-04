@@ -2387,7 +2387,7 @@ class MainWindow(QMainWindow):
         self.view.begin_inline_text(pno, QRectF(rect.x0, rect.y0, rect.width, rect.height), dict(self.styles["text"]),
                                     lambda p, r, text, st: self._commit_inline_text(doc, p, r, text, st),
                                     on_style=self._text_style_from_bar)
-        self.msg(tr("Scrivi nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio."), 6000)
+        self.msg(tr("Scrivi nella casella. Invio conferma, Alt+Invio va a capo; i bordi laterali si trascinano per cambiare la larghezza."), 6000)
         return None
 
     def _text_style_from_bar(self, st: dict) -> None:
@@ -2681,8 +2681,8 @@ class MainWindow(QMainWindow):
         doc.hide_annot_temp(xref, True)
         self.view.refresh_page(pno)
         self.view.begin_inline_text(pno, QRectF(r0.x0, r0.y0, r0.width, r0.height), style, done, text=info.text,
-                                    on_close=close, keep_empty=True)
-        self.msg(tr("Modifica nella casella. Per confermare: clic fuori dalla casella, Esc oppure Ctrl+Invio."), 6000)
+                                    on_close=close, keep_empty=True, fit=False)
+        self.msg(tr("Modifica nella casella. Invio conferma, Alt+Invio va a capo; i bordi laterali si trascinano per cambiare la larghezza."), 6000)
 
     # ------------------------------------------------------------------ oggetti del contenuto (testo, immagini, grafica)
     _KIND = {"text": tr("blocco di testo"), "image": "immagine", "vector": tr("grafica vettoriale")}

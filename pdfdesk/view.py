@@ -262,6 +262,8 @@ class DocView(QGraphicsView):
         self.grid_snap, self.grid_show, self.grid = False, False, (14.17, 14.17)
         self.sel_content: Optional[dict] = None
         self._ghost: Optional[QGraphicsPixmapItem] = None
+        self._tghost = None                       # anteprima viva di una casella di testo trascinata
+        self._tghost_pending = None
         self._sign_cur = sign_cursor()
         self._rot_cur = rotate_cursor()
         self._drag = None
@@ -560,7 +562,8 @@ class DocView(QGraphicsView):
             self.viewport().setCursor(Qt.OpenHandCursor)
         else:
             self.setDragMode(QGraphicsView.NoDrag)
-            cur = Qt.ArrowCursor if tool in ("select", "editobj") else (Qt.IBeamCursor if tool in ("textsel", "text", "hl", "ul", "st", "edittext") else Qt.CrossCursor)
+            # Casella di testo: mirino, perché si punta l'angolo della casella da creare
+            cur = Qt.ArrowCursor if tool in ("select", "editobj") else (Qt.IBeamCursor if tool in ("textsel", "hl", "ul", "st", "edittext") else Qt.CrossCursor)
             self.viewport().setCursor(self._sign_cur if tool == "sign" else cur)   # firma: mirino + segno di firma
         if tool != "select":
             self._sel.hide_handles = True
@@ -568,7 +571,7 @@ class DocView(QGraphicsView):
 
     # ------------------------------------------------------------------ casella di testo: scrittura diretta
     def begin_inline_text(self, pno: int, rect: QRectF, style: dict, on_finish, text: str = "", on_style=None,
-                          on_close=None, keep_empty: bool = False) -> None:
+                          on_close=None, keep_empty: bool = False, fit: bool = True) -> None:
         """Apre la scrittura diretta in una casella di testo (rettangolo in coordinate della pagina), con la barra di
         formato. `on_style(stile)`: a ogni modifica fatta dalla barra; `on_close()`: sempre, alla chiusura."""
         self.finish_inline(True)
@@ -581,7 +584,7 @@ class DocView(QGraphicsView):
             if on_close is not None:
                 on_close()
         self._inline = InlineTextEditor(self.scene_, self.page_rects[pno].topLeft(), pno, rect, style, self._inline_done(on_finish),
-                                        text=text, on_close=closed, keep_empty=keep_empty)
+                                        text=text, on_close=closed, keep_empty=keep_empty, fit=fit)
         from .format_bar import FormatBar
         self._fbar = FormatBar(self.viewport(), style)
         self._fbar.changed.connect(lambda st: self._bar_style(st, on_style))
@@ -619,6 +622,20 @@ class DocView(QGraphicsView):
             self._inline = None
             on_finish(pno, rect, text, style)
         return done
+
+    def _inline_edge(self, sp: QPointF) -> str:
+        """'l'/'r' se il punto è sul bordo sinistro/destro della casella in scrittura (tolleranza di 5 pixel)."""
+        if not self.inline_active():
+            return ""
+        r = self._inline.frame.rect()
+        tol = 5.0 / max(self.transform().m11(), 1e-6)
+        if not (r.top() - tol <= sp.y() <= r.bottom() + tol):
+            return ""
+        if abs(sp.x() - r.left()) <= tol:
+            return "l"
+        if abs(sp.x() - r.right()) <= tol:
+            return "r"
+        return ""
 
     def inline_active(self) -> bool:
         return self._inline is not None and not self._inline.done
@@ -866,6 +883,8 @@ class DocView(QGraphicsView):
         self._make_ghost()
 
     def _reload_selection_rect(self) -> None:
+        if self._drag is not None and self._drag.get("kind") in ("move", "resize", "mmove", "rotate"):
+            return                               # durante un trascinamento il rettangolo è quello che segue il mouse
         if self.multi:
             if any(i["kind"] == "content" for i in self.multi) or not self.doc or self.sel_page < 0:
                 self.clear_selection()
@@ -902,9 +921,38 @@ class DocView(QGraphicsView):
         if self._ghost is not None:
             self.scene_.removeItem(self._ghost)
             self._ghost = None
+        self._tghost_pending = None
+        tg, self._tghost = getattr(self, "_tghost", None), None
+        if tg is not None:                           # anteprima della casella di testo: la casella vera torna visibile
+            ed, pno, xref = tg
+            ed.finish(False)
+            if self._doc_open():
+                self.doc.hide_annot_temp(xref, False)
+                self.refresh_page(pno)
+
+    def _text_box_style(self, info) -> dict:
+        return {"fontname": info.fontname, "fontsize": info.fontsize, "style": info.style, "pen": info.text_color,
+                "fill": info.fill, "width": info.width, "stroke": info.stroke}
+
+    def _start_text_ghost(self) -> None:
+        """Anteprima della casella di testo durante spostamento e ridimensionamento: solo la casella (non ciò che le sta
+        sotto) e testo che scorre alla nuova larghezza invece di deformarsi. La casella vera resta nascosta intanto."""
+        pno, xref, info, rect = self._tghost_pending
+        self._tghost_pending = None
+        origin = self.page_rects[pno].topLeft()
+        ed = InlineTextEditor(self.scene_, origin, pno, QRectF(rect).translated(-origin), self._text_box_style(info),
+                              text=info.text, editable=False, fit=False)
+        self._tghost = (ed, pno, xref)
+        self.doc.hide_annot_temp(xref, True)
+        self.refresh_page(pno)
 
     def _make_ghost(self) -> None:
         self._remove_ghost()
+        info = self.sel_info
+        if self.sel_content is None and not self.multi and info is not None and info.type == fitz.PDF_ANNOT_FREE_TEXT \
+                and self._drag is not None and self._drag.get("kind") in ("move", "resize"):
+            self._tghost_pending = (self.sel_page, self.sel_xref, info, QRectF(self._sel.rect))   # creata al primo movimento
+            return
         _, pix, rs, _ = self.page_items[self.sel_page]
         if pix.pixmap().isNull() or rs <= 0:
             return
@@ -933,6 +981,11 @@ class DocView(QGraphicsView):
         self._ghost.setTransform(t)
 
     def _place_ghost(self, r: QRectF) -> None:
+        if getattr(self, "_tghost_pending", None) is not None and r != self._tghost_pending[3]:
+            self._start_text_ghost()
+        if getattr(self, "_tghost", None) is not None:
+            self._tghost[0].set_scene_rect(r)
+            return
         if self._ghost is None:
             return
         self._ghost.setPos(r.topLeft())
@@ -978,6 +1031,10 @@ class DocView(QGraphicsView):
             return
         if self.inline_active():
             sp = self.mapToScene(e.position().toPoint())
+            edge = self._inline_edge(sp)
+            if edge and e.button() == Qt.LeftButton:   # bordo sinistro/destro: si allarga o restringe, il testo scorre
+                self._drag = {"kind": "inline_w", "edge": edge, "page": self._inline.pno}
+                return
             if self._inline.contains(sp):        # dentro la casella: cursore e selezione del testo
                 return super().mousePressEvent(e)
             self.finish_inline(True)             # fuori: la casella è confermata (il clic non fa altro)
@@ -1114,7 +1171,18 @@ class DocView(QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(d.y()))
             return
         d = self._drag
+        if d is not None and d.get("kind") == "inline_w":
+            if self.inline_active():
+                o = self.page_rects[self._inline.pno].topLeft()
+                x = self.mapToScene(e.position().toPoint()).x() - o.x()
+                r = self._inline.rect
+                self._inline.set_width(x, r.right()) if d["edge"] == "l" else self._inline.set_width(r.left(), x)
+                self._place_format_bar()
+            return
         if d is None and self.inline_active():
+            sp = self.mapToScene(e.position().toPoint())
+            self.viewport().setCursor(Qt.SizeHorCursor if self._inline_edge(sp) else
+                                      (Qt.IBeamCursor if self._inline.contains(sp) else Qt.CrossCursor))
             return super().mouseMoveEvent(e)
         if d is None:
             if self._sel.rotate_mode and self.tool in ("select", "editobj"):
@@ -1242,6 +1310,9 @@ class DocView(QGraphicsView):
         self._drag = None
         k = d["kind"]
         pno = d["page"]
+        if k == "inline_w":
+            QTimer.singleShot(0, self._refocus_inline)
+            return
         if k in ("stroke", "line", "rect", "band"):
             self._remove_preview()
         if k == "band":
