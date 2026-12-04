@@ -1,18 +1,18 @@
-# PDFDesk — Guido Cauli <guido.cauli@gmail.com> — 0.7.24
+# PDFDesk — Guido Cauli <guido.cauli@gmail.com> — 0.7.25
+
+## Caselle di testo
+- **Spostamento pulito.** Durante il trascinamento si sposta solo la casella (testo, sfondo e bordo), non più anche ciò che le sta sotto; la casella vera resta nascosta fino al rilascio, così non si vede doppia.
+- **Il testo scorre invece di deformarsi.** Allungando o accorciando una casella il testo va a capo alla nuova larghezza già durante il trascinamento. Mentre si scrive, i bordi laterali della casella si trascinano per cambiarne la larghezza.
+- **Una riga di altezza.** Una casella nuova nasce alta una riga (trascinando si decide la larghezza) e l'altezza segue il testo: cresce quando il testo va a capo e si riduce se lo si cancella.
+- **Tasti.** Invio conferma la casella, Alt+Invio (o Maiusc+Invio) va a capo.
+- **Mirino.** Lo strumento Casella di testo ha il puntatore a croce, per puntare l'angolo della casella da creare.
 
 ## Correzioni
-- **Crash dopo un uso prolungato** (per esempio spostando molte volte una casella di testo): «Fatal Python error: deallocating None». Era un difetto di PySide6 6.12.0 con Python 3.11, che a ogni disegno dell'interfaccia perdeva un riferimento interno. Aggiornato a PySide6 6.12.1, che lo corregge; il programma ha anche una protezione nel caso il difetto ricomparisse.
-- **Caselle di testo che si spostavano insieme.** Con più caselle selezionate, trascinando dallo spazio vuoto fra di esse si spostavano tutte: ora la selezione multipla si sposta solo afferrando uno degli oggetti selezionati.
-- **Annulla dopo la modifica di una casella** che cresceva con il testo: servivano due annullamenti, ora la modifica è un solo passo.
-- **Strumento Casella su una casella esistente.** Trascinandola se ne creava una nuova sovrapposta: ora la casella esistente si afferra per spostarla o ridimensionarla.
-
-## Novità
-- **Barra di formato nella scrittura diretta.** Mentre si scrive in una casella di testo, sopra la casella compare una barra con carattere, corpo, grassetto, corsivo, sottolineato, barrato, colore e sfondo. Le modifiche si vedono subito, valgono per tutta la casella e restano per le caselle successive.
-- **Modifica diretta delle caselle esistenti.** Con un doppio clic si scrive nella casella stessa, con la barra di formato, invece che in una finestra di dialogo. La casella cresce con il testo; svuotata, si elimina; alla fine resta selezionata.
+- Un ridisegno della pagina a metà trascinamento poteva riportare la selezione nella posizione di partenza e annullare lo spostamento.
 
 ## File della release
-- `pdfdesk-0.7.24-windows-x86_64-setup.exe`, `pdfdesk-0.7.24-windows-x86_64.zip`
-- `pdfdesk_0.7.24_amd64.deb`, `pdfdesk-0.7.24-1.x86_64.rpm`, `pdfdesk-0.7.24-linux-x86_64.tar.gz`
-- `pdfdesk-0.7.24-macos-arm64.zip` (Apple Silicon; al primo avvio usare `sblocca.sh` incluso nello zip)
-- `pdfdesk-0.7.24-sorgenti.tar.gz`
-- `SHA256SUMS-0.7.24.txt`
+- `pdfdesk-0.7.25-windows-x86_64-setup.exe`, `pdfdesk-0.7.25-windows-x86_64.zip`
+- `pdfdesk_0.7.25_amd64.deb`, `pdfdesk-0.7.25-1.x86_64.rpm`, `pdfdesk-0.7.25-linux-x86_64.tar.gz`
+- `pdfdesk-0.7.25-macos-arm64.zip` (Apple Silicon; al primo avvio usare `sblocca.sh` incluso nello zip)
+- `pdfdesk-0.7.25-sorgenti.tar.gz`
+- `SHA256SUMS-0.7.25.txt`
