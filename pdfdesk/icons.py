@@ -276,6 +276,26 @@ def _dup(p, c):
     p.drawRect(QRectF(7, 7, 22, 28)); p.drawRect(QRectF(19, 15, 22, 28))
 
 
+def _copy(p, c):
+    p.drawRoundedRect(QRectF(8, 6, 20, 26), 3, 3); p.drawRoundedRect(QRectF(20, 16, 20, 26), 3, 3)
+
+
+def _paste(p, c):
+    p.drawRoundedRect(QRectF(10, 10, 28, 32), 3, 3)
+    p.setBrush(c); p.drawRoundedRect(QRectF(18, 6, 12, 8), 2, 2); p.setBrush(Qt.NoBrush)
+    p.drawLine(16, 24, 32, 24); p.drawLine(16, 31, 28, 31)
+
+
+def _cut(p, c):
+    p.drawEllipse(QRectF(9, 30, 11, 11)); p.drawEllipse(QRectF(28, 30, 11, 11))
+    p.drawLine(18, 31, 32, 7); p.drawLine(30, 31, 16, 7)
+
+
+def _dupobj(p, c):
+    p.drawRoundedRect(QRectF(7, 7, 22, 22), 3, 3)
+    p.setBrush(c); p.drawRoundedRect(QRectF(19, 19, 22, 22), 3, 3); p.setBrush(Qt.NoBrush)
+
+
 def _blank(p, c):
     _page(p, c, False); p.drawLine(24, 18, 24, 32); p.drawLine(17, 25, 31, 25)
 
@@ -389,7 +409,8 @@ _DRAW = {"home": _home, "translate": _translate, "merge": _merge, "scan": _scan,
          "zin": _zin, "zout": _zout, "fitw": _fitw, "fitp": _fitp, "rotl": _rotl, "rotr": _rotr, "sigdig": _badge,
          "verify": _shield, "std": _std, "prefs": _gear, "dup": _dup, "blank": _blank, "insert": _insert,
          "extract": _extract, "trash": _trash, "prev": _prev, "next": _next, "thumbs": _thumbs, "info": _info,
-         "close": _close, "form": _form, "cert": _cert, "editobj": _editobj, "find": _mag, "flatten": _std, "z100": _page, "sigmanage": _sign, "print": _print, "export": _export, "tabs": _tabnext, "grab": _grab}
+         "close": _close, "form": _form, "cert": _cert, "editobj": _editobj, "find": _mag, "flatten": _std, "z100": _page, "sigmanage": _sign, "print": _print, "export": _export, "tabs": _tabnext, "grab": _grab,
+         "copy": _copy, "paste": _paste, "cut": _cut, "dupobj": _dupobj}
 
 
 def app_icon() -> QIcon:

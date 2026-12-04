@@ -140,7 +140,9 @@ Ricompare quando si chiude l'ultimo documento; si può disattivare all'avvio in 
 - **Modifica testo**: riscrive un blocco di testo esistente (il testo originale viene rimosso dal file).
 - **Modifica oggetti**: sposta, ridimensiona ed elimina testo, immagini e grafica già presenti nel PDF.
 - **Immagini**: inserimento da file (anche PNG trasparenti), dimensioni numeriche, rotazione libera o a 90°, sostituzione ed esportazione. Un clic su un'immagine selezionata attiva la rotazione con il mouse (Maiusc = scatti di 15°).
-- **Selezione multipla** (rettangolo o Ctrl+clic) e **gruppi** (Ctrl+G / Ctrl+Maiusc+G).
+- **Selezione multipla** (rettangolo o Ctrl+clic) e **gruppi**, anche annidati (Ctrl+G / Ctrl+Maiusc+G).
+- **Spostamento con le frecce**: 1 pt; con Maiusc agganciato a passi di 10 pt; con Alt 0,1 pt.
+- **Copia, taglia, incolla e duplica** oggetti e caselle di testo (Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D), anche tra documenti diversi. Il testo copiato da altre applicazioni diventa una nuova casella di testo (o compila il campo del modulo sotto il puntatore). Testo e grafica del PDF copiati diventano caselle di testo e immagini.
 - **Griglia** con passo a scelta (mm, cm, pollici, punti) e aggancio degli oggetti.
 - **Redazione**: oscura in modo permanente testo, immagini e grafica di un'area o di un singolo oggetto; può rimuovere anche i metadati.
 - Annulla e ripeti per tutte le operazioni.
@@ -168,7 +170,7 @@ Ricompare quando si chiude l'ultimo documento; si può disattivare all'avvio in 
   - L'ottimizzazione e le conversioni PDF/A e PDF/X creano sempre un **nuovo file** (proposto come `nome_ottimizzato.pdf`), aperto in una scheda accanto all'originale; il file originale non viene modificato.
   - **Font**: lasciati come sono, ridotti ai soli caratteri usati, **incorporati tutti** (anche quelli mancanti, con Ghostscript) oppure **non incorporati** per un file più piccolo. Quest'ultima opzione toglie solo i font a codifica standard: i font composti (CID) e quelli simbolici restano incorporati, perché senza il loro file il testo non sarebbe leggibile. L'analisi del file indica quanti font sono incorporati e quali mancano.
   - Da riga di comando: `pdfdesk --compress INGRESSO USCITA --fonts keep|subset|embed|unembed` (l'uscita deve essere un file diverso).
-- **Metadati** (Ctrl+D): campi standard e personalizzati, XMP.
+- **Metadati** (Ctrl+Alt+D): campi standard e personalizzati, XMP.
 - **Estrai immagini**: tutte le immagini incorporate, oppure un'area della pagina in PNG, JPG o TIFF o negli appunti.
 
 ---

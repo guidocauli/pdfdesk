@@ -1485,21 +1485,35 @@ class DocView(QGraphicsView):
             self.clear_selection()
             return
         arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
-        if e.key() in arrows and self.sel_content is not None and self.tool == "editobj":
-            step = 10 if e.modifiers() & Qt.ShiftModifier else 1
+        if e.key() in arrows and self.sel_page >= 0 and self._sel.isVisible() and self.tool in ("select", "editobj", "text"):
             dx, dy = arrows[e.key()]
             o = self.page_rects[self.sel_page].topLeft()
-            self.contentTransformRequested.emit(self.sel_page, self.sel_content,
-                                                self._sel.rect.translated(-o).translated(dx * step, dy * step))
-            return
-        if e.key() in arrows and self.sel_page >= 0 and self.sel_info and self.sel_info.movable and self.tool == "select":
-            step = 10 if e.modifiers() & Qt.ShiftModifier else 1
-            dx, dy = arrows[e.key()]
-            o = self.page_rects[self.sel_page].topLeft()
-            r = self._sel.rect.translated(-o).translated(dx * step, dy * step)
-            self.transformRequested.emit(self.sel_page, self.sel_xref, r, False)
+            r = self._sel.rect.translated(-o)
+            ddx, ddy = self._nudge(r, dx, dy, e.modifiers())
+            if self.multi:                                         # selezione multipla o gruppo: si spostano insieme
+                self.multiMoveRequested.emit(self.sel_page, ddx, ddy)
+            elif self.sel_content is not None:
+                self.contentTransformRequested.emit(self.sel_page, self.sel_content, r.translated(ddx, ddy))
+            elif self.sel_info and self.sel_info.movable:
+                self.transformRequested.emit(self.sel_page, self.sel_xref, r.translated(ddx, ddy), False)
             return
         super().keyPressEvent(e)
+
+    NUDGE, NUDGE_FINE, SNAP = 1.0, 0.1, 10.0                 # punti PDF
+
+    @classmethod
+    def _nudge(cls, r: QRectF, dx: int, dy: int, mods) -> tuple[float, float]:
+        """Spostamento con le frecce: 1 pt; Alt: 0,1 pt (fine); Maiusc: fino alla linea successiva di una griglia da 10 pt
+        (passo grande a scatti, che allinea il bordo dell'oggetto)."""
+        import math
+        if mods & Qt.ShiftModifier:
+            def snap(v: float, d: int) -> float:
+                if d > 0:
+                    return (math.floor(v / cls.SNAP + 1e-6) + 1) * cls.SNAP - v
+                return (math.ceil(v / cls.SNAP - 1e-6) - 1) * cls.SNAP - v
+            return (snap(r.left(), dx) if dx else 0.0), (snap(r.top(), dy) if dy else 0.0)
+        step = cls.NUDGE_FINE if mods & Qt.AltModifier else cls.NUDGE
+        return dx * step, dy * step
 
     # ------------------------------------------------------------------ risultati di ricerca
     def set_found(self, items: list[tuple[int, QRectF]], current: int = -1) -> None:

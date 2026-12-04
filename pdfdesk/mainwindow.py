@@ -116,6 +116,9 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.pdf: Optional[PdfDocument] = None
         self.docs: list[PdfDocument] = []              # documenti aperti, nello stesso ordine delle schede
+        self._clip = None                               # appunti interni degli oggetti: (pdf, testo)
+        self._clip_pastes: dict = {}
+        self._clip_src = None
         self._tab_lock = False
         self.tool = "select"
         self.current_signature: Optional[str] = None
@@ -300,7 +303,7 @@ class MainWindow(QMainWindow):
         self.a_close = A(tr("&Chiudi"), self.close_doc, tr("Ctrl+W"))
         self.a_quit = A(tr("&Esci"), self.close, tr("Ctrl+Q"))
         self.a_new = A(tr("&Nuovo PDF vuoto"), self.new_doc, tr("Ctrl+N"))
-        self.a_meta = A(tr("&Metadati del documento…"), self.edit_metadata, tr("Ctrl+D"), tr("Visualizza, modifica e aggiungi i metadati (titolo, autore, campi personalizzati, XMP)"))
+        self.a_meta = A(tr("&Metadati del documento…"), self.edit_metadata, tr("Ctrl+Alt+D"), tr("Visualizza, modifica e aggiungi i metadati (titolo, autore, campi personalizzati, XMP)"))
         self.a_extract_imgs = A(tr("Estrai tutte le &immagini…"), self.extract_images, "", tr("Elenca le immagini incorporate nel PDF e salvale in JPG, TIFF o PNG"))
         self.a_merge = A(tr("&Unisci PDF…"), self.merge_dialog, "", tr("Unisce più PDF (e immagini) in un unico PDF, nell'ordine che scegli"))
         self.a_scan = A(tr("Crea PDF da &scansione…"), self.scan_dialog, "", tr("Acquisisce pagine da uno scanner (WIA, SANE) o da immagini e crea un PDF"))
@@ -325,6 +328,12 @@ class MainWindow(QMainWindow):
         self.a_undo = A(tr("&Annulla"), self.undo, tr("Ctrl+Z"))
         self.a_redo = A(tr("&Ripristina"), self.redo, tr("Ctrl+Y"))
         self.a_del = A(tr("&Elimina selezione"), self.delete_selection, "")
+        self.a_copy = A(tr("&Copia"), self.copy_selection, tr("Ctrl+C"), tr("Copia gli oggetti e le caselle di testo selezionati"), "copy")
+        self.a_cut = A(tr("&Taglia"), self.cut_selection, tr("Ctrl+X"), tr("Taglia gli oggetti e le caselle di testo selezionati"), "cut")
+        self.a_paste = A(tr("&Incolla"), self.paste_clipboard, tr("Ctrl+V"),
+                         tr("Incolla gli oggetti copiati; il testo degli appunti diventa una nuova casella di testo"), "paste")
+        self.a_dupsel = A(tr("D&uplica"), self.duplicate_selection, tr("Ctrl+D"),
+                          tr("Duplica gli oggetti selezionati: la copia compare leggermente spostata, pronta da spostare"), "dupobj")
         self.a_apply_red = A(tr("Applica &redazioni (permanente)…"), self.apply_redactions, tr("Ctrl+Shift+R"))
         self.a_group = A(tr("&Raggruppa"), lambda: self.group_selection(), tr("Ctrl+G"), tr("Raggruppa gli oggetti selezionati: si selezionano e si spostano insieme"))
         self.a_ungroup = A(tr("&Separa il gruppo"), lambda: self.ungroup_selection(), tr("Ctrl+Shift+G"), tr("Separa gli oggetti del gruppo selezionato"))
@@ -424,6 +433,9 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_quit)
         m = mb.addMenu(tr("&Modifica"))
         for a in (self.a_undo, self.a_redo):
+            m.addAction(a)
+        m.addSeparator()
+        for a in (self.a_cut, self.a_copy, self.a_paste, self.a_dupsel):
             m.addAction(a)
         m.addSeparator()
         for a in (self.a_del, self.a_group, self.a_ungroup, self.a_imgprops, self.a_apply_red):
@@ -2166,6 +2178,11 @@ class MainWindow(QMainWindow):
                 lambda: self._toggle_redact(pno, rect), "redact")
             m.addSeparator()
             add(tr("Elimina"), self.delete_selection, "trash")
+        m.addSeparator()
+        if rect is not None and v.sel_page == pno and (v.multi or v.sel_info is not None or v.sel_content is not None):
+            for a in (self.a_cut, self.a_copy, self.a_dupsel):
+                m.addAction(a)
+        add(tr("Incolla qui"), lambda: self._paste(pno, QPointF(p), True), "paste")
         if rect is not None:
             m.addSeparator()
             add(tr("Salva l'area come immagine…"), lambda: self.grab_area(pno, rect), "grab")
@@ -2664,7 +2681,8 @@ class MainWindow(QMainWindow):
                     self.changed([pno])
                 return
             changed = text != info.text or any(st.get(k) != style.get(k) for k in ("fontname", "fontsize", "style", "pen", "fill"))
-            grown = r.height() > r0.height + 0.5                       # la casella è cresciuta con il testo
+            r1 = fitz.Rect(r0.x0, r0.y0, r0.x0 + r.width(), r0.y0 + r.height())   # stretta attorno al testo alla chiusura
+            grown = any(abs(a - b) > 0.5 for a, b in zip(r1, r0))
             nx = xref
             if changed or grown:
                 with doc.batch(tr("modifica casella di testo")):        # testo, stile e dimensioni: un solo passo di annulla
@@ -2672,7 +2690,7 @@ class MainWindow(QMainWindow):
                         nx = self.guard(doc.set_props, pno, xref, text=text, fontsize=st["fontsize"], fontname=st["fontname"],
                                         text_color=st["pen"], fill=st.get("fill"), style=st.get("style", ""))
                     if nx is not None and grown:
-                        nx = self.guard(doc.set_rect, pno, nx, fitz.Rect(r0.x0, r0.y0, r0.x1, r0.y0 + r.height()))
+                        nx = self.guard(doc.set_rect, pno, nx, r1)
             if doc is self.pdf:
                 self.changed([pno])
                 if nx is not None:                                       # resta selezionata: si può spostare o ridimensionare
@@ -2719,6 +2737,176 @@ class MainWindow(QMainWindow):
                     self.view.set_rotate_mode(True)
                 return
         self.edit_text_block(pno, obj)
+
+    # ------------------------------------------------------------------ copia / taglia / incolla / duplica
+    CLIP_MIME = "application/x-pdfdesk-objects"
+    PASTE_STEP = 10.0                                    # spostamento (pt) di ogni incolla/duplica sulla stessa pagina
+
+    def _clip_text_of(self, pno: int, items: list) -> str:
+        out = []
+        for it in items:
+            if it["kind"] == "annot":
+                inf = self.pdf.annot_info(pno, it["xref"])
+                if inf is not None and inf.type == T_FREETEXT and inf.text:
+                    out.append(inf.text)
+            elif it["obj"].get("kind") == "text" and it["obj"].get("text"):
+                out.append(it["obj"]["text"])
+        return "\n".join(out)
+
+    def copy_selection(self) -> bool:
+        pno, items = self._items_now()
+        if not items and self.view.tool == "textsel":
+            self.msg(tr("Il testo selezionato con Seleziona testo va negli appunti appena lo selezioni."))
+            return False
+        if not items:
+            self.msg(tr("Niente da copiare: seleziona oggetti o caselle di testo (per copiare il testo del PDF usa Seleziona testo)."))
+            return False
+        data = self.guard(self.pdf.copy_objects, pno, items)
+        if not data:
+            self.msg(tr("Questi oggetti non si possono copiare."))
+            return False
+        from PySide6.QtCore import QMimeData
+        md = QMimeData()
+        md.setData(self.CLIP_MIME, data)
+        txt = self._clip_text_of(pno, items)
+        if txt:
+            md.setText(txt)                              # le altre applicazioni ricevono il testo delle caselle
+        QApplication.clipboard().setMimeData(md)
+        self._clip = (data, txt)                         # copia interna, se il sistema perde il formato privato
+        self._clip_pastes = {}
+        self._clip_src = (id(self.pdf), pno)
+        self.msg(tr("Copiati {} oggetti.").format(self.pdf.clip_count(data)))
+        return True
+
+    def cut_selection(self) -> None:
+        if self.copy_selection():
+            self.delete_selection()
+
+    def _paste_point(self):
+        """(pagina, punto in coordinate della pagina, sotto_il_puntatore)."""
+        from PySide6.QtGui import QCursor
+        v = self.view
+        vp = v.viewport()
+        lp = vp.mapFromGlobal(QCursor.pos())
+        if vp.rect().contains(lp):
+            sp = v.mapToScene(lp)
+            pno = v._page_at(sp, nearest=False)
+            if pno >= 0:
+                loc = v._local(pno, sp)
+                return pno, loc, True
+        pno = max(0, v.current_page())
+        vis = v.mapToScene(vp.rect()).boundingRect().intersected(v.page_rects[pno])
+        o = v.page_rects[pno].topLeft()
+        if vis.isEmpty():
+            return pno, QPointF(36, 36), False
+        return pno, QPointF(vis.left() - o.x() + 24, vis.top() - o.y() + 24), False
+
+    def _select_new(self, pno: int, xrefs: list) -> None:
+        if self.view.tool not in ("select", "editobj"):
+            self.set_tool("editobj")
+        items = []
+        for x in xrefs:
+            inf = self.pdf.annot_info(pno, x)
+            if inf is not None:
+                items.append({"kind": "annot", "xref": x, "rect": fitz.Rect(inf.rect)})
+        self.view._apply_items(pno, items)
+
+    def _paste_data(self, data: bytes, pno: int, at=None, step: bool = True) -> list:
+        """Incolla gli oggetti: con `at` (punto della pagina) l'angolo in alto a sinistra va lì, altrimenti restano dov'erano,
+        spostati di PASTE_STEP per ogni incolla successivo sulla stessa pagina."""
+        if at is not None:
+            u = self.pdf.clip_bounds(data)
+            dx, dy = at.x() - u.x0, at.y() - u.y0
+        else:
+            n = 0
+            if step:
+                key = (id(self.pdf), pno)
+                n = self._clip_pastes.get(key, 1 if key == getattr(self, "_clip_src", None) else 0)
+                self._clip_pastes[key] = n + 1
+            dx = dy = self.PASTE_STEP * n
+        xs = self.guard(self.pdf.paste_objects, pno, data, dx, dy)
+        if not xs:
+            return []
+        self.changed([pno])
+        self._select_new(pno, xs)
+        return xs
+
+    def paste_clipboard(self) -> None:
+        if self.pdf:
+            self._paste(*self._paste_point())
+
+    def _paste(self, pno: int, pt: QPointF, under: bool) -> None:
+        md = QApplication.clipboard().mimeData()
+        data = None
+        if md is not None and md.hasFormat(self.CLIP_MIME):
+            data = bytes(md.data(self.CLIP_MIME))
+        elif getattr(self, "_clip", None) and md is not None and (md.text() or "") == (self._clip[1] or "") and not md.hasImage():
+            data = self._clip[0]
+        if data:
+            xs = self._paste_data(data, pno, pt if under else None)
+            if xs:
+                self.msg(tr("Incollati {} oggetti.").format(len(xs)))
+            return
+        if md is not None and md.hasText() and md.text().strip():
+            self._paste_text(pno, pt, md.text())
+            return
+        if md is not None and md.hasImage():
+            img = md.imageData()
+            if isinstance(img, QImage) and not img.isNull():
+                from PySide6.QtCore import QBuffer, QByteArray
+                ba = QByteArray(); buf = QBuffer(ba); buf.open(QBuffer.WriteOnly); img.save(buf, "PNG")
+                w, h = img.width() * 0.75, img.height() * 0.75
+                k = min(1.0, 300 / max(w, h, 1))
+                r = QRectF(pt.x(), pt.y(), w * k, h * k)
+                x = self.guard(self.pdf.add_image, pno, self._fz(r), bytes(ba))
+                if x is not None:
+                    self.changed([pno])
+                    self._select_new(pno, [x])
+                return
+        self.msg(tr("Gli appunti non contengono testo, immagini o oggetti da incollare."))
+
+    def _paste_text(self, pno: int, pt: QPointF, text: str) -> None:
+        """Testo dagli appunti: in un campo di testo del modulo lo compila, altrimenti crea una casella di testo."""
+        text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+        f = self.pdf.field_at(pno, (pt.x(), pt.y()))
+        if f is not None and f.kind == "text" and not f.readonly:
+            val = text if f.multiline else " ".join(text.split("\n"))
+            if self.guard(self.pdf.set_field, pno, f.xref, val) is None:
+                self.changed([pno])
+            return
+        st = self.styles["text"]
+        size = float(st.get("fontsize", 12))
+        base = st.get("fontname", "helv")
+        base = base if base in ("helv", "tiro", "cour") else "helv"
+        lines = text.split("\n")
+        pr = self.view.page_rects[pno]
+        maxw = max(60.0, pr.width() - pt.x() - 12)
+        w = max(fitz.get_text_length(l, fontname=base, fontsize=size) for l in lines) + 8
+        w = min(max(w, 24.0), maxw)
+        nl = sum(max(1, int(fitz.get_text_length(l, fontname=base, fontsize=size) // (w - 8)) + 1) for l in lines)
+        h = nl * size * 1.2 + 6
+        r = QRectF(pt.x(), pt.y(), w, h)
+        x = self.guard(self.pdf.add_text, pno, self._fz(r), text, size, st.get("fontname", "helv"), st["pen"],
+                       st.get("fill"), st.get("width", 0), st.get("style", ""))
+        if x is not None:
+            self.changed([pno])
+            self._select_new(pno, [x])
+            self.msg(tr("Testo incollato in una nuova casella di testo."))
+
+    def duplicate_selection(self) -> None:
+        pno, items = self._items_now()
+        if not items:
+            self.msg(tr("Niente da duplicare: seleziona oggetti o caselle di testo."))
+            return
+        data = self.guard(self.pdf.copy_objects, pno, items)
+        if not data:
+            self.msg(tr("Questi oggetti non si possono duplicare."))
+            return
+        xs = self.guard(self.pdf.paste_objects, pno, data, self.PASTE_STEP, self.PASTE_STEP)
+        if xs:
+            self.changed([pno])
+            self._select_new(pno, xs)
+            self.msg(tr("Duplicati {} oggetti.").format(len(xs)))
 
     def delete_selection(self) -> None:
         if self.view.multi and self.pdf:

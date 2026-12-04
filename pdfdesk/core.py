@@ -1411,38 +1411,172 @@ class PdfDocument:
             return None
         return k[1] if k and k[0] == "string" else None
 
+    # I gruppi possono contenere altri gruppi: PDFDeskGroup è un percorso «esterno/…/interno» (es. «g1/g7»). Un clic
+    # seleziona il gruppo più esterno; Raggruppa aggiunge un livello all'esterno; Separa toglie solo quel livello.
+    @staticmethod
+    def _group_top(gid: Optional[str]) -> Optional[str]:
+        return gid.split("/")[0] if gid else None
+
     def annot_group(self, pno: int, xref: int) -> list[int]:
-        """xref di tutte le annotazioni del gruppo a cui appartiene `xref` (solo se stesso se non è raggruppata)."""
-        gid = self.annot_group_id(xref)
-        if not gid:
+        """xref di tutte le annotazioni del gruppo più esterno a cui appartiene `xref` (solo se stesso se non è raggruppata)."""
+        top = self._group_top(self.annot_group_id(xref))
+        if not top:
             return [xref]
         page = self.doc[pno]
-        res = [a.xref for a in page.annots() if self.annot_group_id(a.xref) == gid]
+        res = [a.xref for a in page.annots() if self._group_top(self.annot_group_id(a.xref)) == top]
         return res or [xref]
 
+    def group_depth(self, xref: int) -> int:
+        gid = self.annot_group_id(xref)
+        return len(gid.split("/")) if gid else 0
+
     def group_annots(self, pno: int, xrefs: Sequence[int]) -> str:
-        """Raggruppa le annotazioni: spostarne una sposta tutto il gruppo. Annullabile."""
+        """Raggruppa le annotazioni (anche gruppi già fatti, che diventano sottogruppi): spostarne una sposta tutto il
+        gruppo. Annullabile."""
         import uuid
         xs = list(dict.fromkeys(xrefs))
-        if len(xs) < 2:
-            raise PdfError(tr("Servono almeno due oggetti per fare un gruppo."))
+        tops = {self._group_top(self.annot_group_id(x)) or ("x", x) for x in xs}
+        if len(tops) < 2:
+            raise PdfError(tr("Servono almeno due oggetti (o gruppi) per fare un gruppo."))
         gid = "g" + uuid.uuid4().hex[:10]
         self._begin(tr("raggruppa"))
         for x in xs:
-            self.doc.xref_set_key(x, "PDFDeskGroup", f"({gid})")
+            old = self.annot_group_id(x)
+            self.doc.xref_set_key(x, "PDFDeskGroup", f"({gid}/{old})" if old else f"({gid})")
         return gid
 
     def ungroup_annots(self, pno: int, xrefs: Sequence[int]) -> int:
-        """Separa i gruppi a cui appartengono le annotazioni indicate. Restituisce quanti oggetti sono stati liberati."""
+        """Separa il livello più esterno dei gruppi a cui appartengono le annotazioni indicate: i sottogruppi restano.
+        Restituisce quanti oggetti sono stati toccati."""
         page = self.doc[pno]
-        gids = {self.annot_group_id(x) for x in xrefs} - {None}
-        if not gids:
+        tops = {self._group_top(self.annot_group_id(x)) for x in xrefs} - {None}
+        if not tops:
             return 0
-        members = [a.xref for a in page.annots() if self.annot_group_id(a.xref) in gids]
+        members = [a.xref for a in page.annots() if self._group_top(self.annot_group_id(a.xref)) in tops]
         self._begin(tr("separa gruppo"))
         for x in members:
-            self.doc.xref_set_key(x, "PDFDeskGroup", "null")
+            rest = self.annot_group_id(x).split("/", 1)
+            self.doc.xref_set_key(x, "PDFDeskGroup", f"({rest[1]})" if len(rest) > 1 else "null")
         return len(members)
+
+    # ------------------------------------------------------------------ copia / incolla / duplica oggetti
+    CLIP_KEY = "PDFDeskClip"
+
+    def copy_objects(self, pno: int, items: Sequence[dict]) -> Optional[bytes]:
+        """Appunti interni: un PDF di una pagina, senza contenuto, con solo gli oggetti indicati come annotazioni
+        (gli oggetti del contenuto diventano caselle di testo o immagini). Non modifica il documento. None se vuoto."""
+        page = self.doc[pno]
+        xrefs = [it["xref"] for it in items if it.get("kind") == "annot"]
+        contents = [it["obj"] for it in items if it.get("kind") == "content"]
+        if not xrefs and not contents:
+            return None
+        for i, x in enumerate(xrefs):                    # segni temporanei per ritrovarle nella copia (nessun passo di annulla)
+            self.doc.xref_set_key(x, self.CLIP_KEY, str(i + 1))
+        tmp = fitz.open()
+        try:
+            tmp.insert_pdf(self.doc, from_page=pno, to_page=pno, annots=True, links=False, widgets=False)
+        finally:
+            for x in xrefs:
+                self.doc.xref_set_key(x, self.CLIP_KEY, "null")
+        tp = tmp[0]
+        for cx in tp.get_contents():
+            tmp.update_stream(cx, b"")
+        tmp.xref_set_key(tp.xref, "Resources", "<<>>")
+        for a in list(tp.annots()):
+            if tmp.xref_get_key(a.xref, self.CLIP_KEY)[0] == "null":
+                tp.delete_annot(a)
+        for a in tp.annots():
+            for k in (self.CLIP_KEY, "Popup", "IRT", "P", "NM"):
+                tmp.xref_set_key(a.xref, k, "null")
+        for o in contents:
+            k = o.get("kind")
+            if k == "text":
+                r = to_page_rect(page, o["rect"])
+                fn = o.get("fontname") or "helv"
+                fn = fn if fn in ("helv", "tiro", "cour") else "helv"
+                col = o.get("color") or (0, 0, 0)
+                if isinstance(col, int):
+                    col = fitz.sRGB_to_pdf(col)
+                tp.add_freetext_annot(r + (-1, -1, 4, 2), o.get("text") or "", fontsize=float(o.get("fontsize") or 11),
+                                      fontname=fn, text_color=tuple(col), border_width=0, rotate=page.rotation)
+            elif k == "image":
+                png = imgutil.to_png_bytes(imgutil.image_pixmap(self.doc, o["xref"]).tobytes("png"))
+                a = tp.add_stamp_annot(fitz.Rect(o["page_rect"]), stamp=png)
+                a.set_rect(fitz.Rect(o["page_rect"]))
+            elif k == "vector":
+                r = fitz.Rect(o["page_rect"]) + (-2, -2, 2, 2)
+                pix = page.get_pixmap(matrix=fitz.Matrix(4, 4), clip=r, alpha=True, annots=False)
+                a = tp.add_stamp_annot(r, stamp=pix.tobytes("png"))
+                a.set_rect(r)
+        if not tp.first_annot:
+            return None
+        return tmp.tobytes(garbage=3, deflate=True)
+
+    @staticmethod
+    def clip_count(data: bytes) -> int:
+        try:
+            with fitz.open("pdf", data) as d:
+                return sum(1 for _ in d[0].annots())
+        except Exception:
+            return 0
+
+    @staticmethod
+    def clip_bounds(data: bytes) -> fitz.Rect:
+        """Ingombro (coordinate di visualizzazione della pagina d'origine) degli oggetti negli appunti interni."""
+        with fitz.open("pdf", data) as d:
+            p = d[0]
+            u = fitz.Rect()
+            for a in p.annots():
+                u |= to_display_rect(p, a.rect)
+            return u
+
+    def paste_objects(self, pno: int, data: bytes, dx: float = 0.0, dy: float = 0.0) -> list[int]:
+        """Incolla gli oggetti degli appunti interni sulla pagina, spostati di (dx, dy) in coordinate di visualizzazione.
+        I gruppi copiati diventano gruppi nuovi (indipendenti dagli originali). Restituisce gli xref nuovi."""
+        import uuid
+        clip = fitz.open("pdf", data)
+        try:
+            if not clip.page_count or not clip[0].first_annot:
+                return []
+            with self.batch(tr("incolla")):
+                n = self.doc.page_count
+                self.doc.insert_pdf(clip, from_page=0, to_page=0, annots=True, links=False, widgets=False)
+                src = self.doc[n]
+                moved = [a.xref for a in src.annots()]
+                self.doc.xref_set_key(src.xref, "Annots", "[]")
+                page = self.doc[pno]
+                t, v = self.doc.xref_get_key(page.xref, "Annots")
+                refs = " ".join(f"{x} 0 R" for x in moved)
+                if t == "xref":
+                    ax = int(v.split()[0])
+                    old = self.doc.xref_object(ax, compressed=True).strip()
+                    self.doc.update_object(ax, old[:-1] + " " + refs + "]")
+                elif t == "array":
+                    self.doc.xref_set_key(page.xref, "Annots", v.strip()[:-1] + " " + refs + "]")
+                else:
+                    self.doc.xref_set_key(page.xref, "Annots", f"[{refs}]")
+                for x in moved:
+                    self.doc.xref_set_key(x, "P", f"{page.xref} 0 R")
+                self.doc.delete_page(n)
+                remap: dict = {}
+                for x in moved:                          # gruppi nuovi, con la stessa struttura di quelli copiati
+                    gid = self.annot_group_id(x)
+                    if gid:
+                        parts = [remap.setdefault(p, "g" + uuid.uuid4().hex[:10]) for p in gid.split("/")]
+                        self.doc.xref_set_key(x, "PDFDeskGroup", fitz.get_pdf_str("/".join(parts)))
+                out = []
+                page = self.doc[pno]
+                for x in moved:
+                    if dx or dy:
+                        a = self._find(page, x)
+                        if a is not None and a.type[0] in RECT_TYPES | {T_NOTE} | REBUILD_TYPES:
+                            r = to_display_rect(page, a.rect)
+                            x = self.set_rect(pno, x, fitz.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
+                            page = self.doc[pno]
+                    out.append(x)
+                return out
+        finally:
+            clip.close()
 
     def content_image_to_stamp(self, pno: int, obj: dict) -> int:
         """Trasforma un'immagine del PDF in un timbro-immagine (oggetto raggruppabile). Da usare dentro `batch`."""
@@ -1836,6 +1970,10 @@ class PdfDocument:
             self._begin(tr("sposta"))
             old = fitz.Rect(a.rect)
             a.set_rect(nr)
+            got = fitz.Rect(a.rect)
+            if t in (T_SQUARE, T_CIRCLE) and max(abs(g - n) for g, n in zip(got, nr)) > 0.01:
+                # MuPDF allarga il rettangolo di mezzo spessore del bordo: senza correzione ogni spostamento ingrandisce la forma
+                a.set_rect(fitz.Rect(2 * nr.x0 - got.x0, 2 * nr.y0 - got.y0, 2 * nr.x1 - got.x1, 2 * nr.y1 - got.y1))
             xr = a.xref
             if t == T_FREETEXT:
                 if self._html_ap(xr):

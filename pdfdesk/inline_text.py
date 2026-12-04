@@ -20,22 +20,51 @@ from . import fonts
 # L'editor riproduce quello che verrà usato. Il testo si disegna SCALE volte più grande e si riduce in scala: il corpo
 # così è esatto anche con frazioni di punto e non dipende dai DPI dello schermo.
 SCALE = 16.0
-FAMILIES = {"helv": ["Helvetica", "Arial", "Liberation Sans", "Nimbus Sans", "DejaVu Sans", "sans-serif"],
-            "tiro": ["Times New Roman", "Times", "Liberation Serif", "Nimbus Roman", "DejaVu Serif", "serif"],
-            "cour": ["Courier New", "Courier", "Liberation Mono", "Nimbus Mono PS", "DejaVu Sans Mono", "monospace"]}
+# Ripieghi installati, dal più simile: Nimbus (gli stessi disegni usati da MuPDF), poi i metricamente compatibili.
+FAMILIES = {"helv": ["Nimbus Sans", "Helvetica", "Arial", "Liberation Sans", "Arimo", "FreeSans", "DejaVu Sans"],
+            "tiro": ["Nimbus Roman", "Times New Roman", "Times", "Liberation Serif", "Tinos", "FreeSerif", "DejaVu Serif"],
+            "cour": ["Nimbus Mono PS", "Courier New", "Courier", "Liberation Mono", "Cousine", "FreeMono", "DejaVu Sans Mono"]}
+HINTS = {"helv": QFont.SansSerif, "tiro": QFont.Serif, "cour": QFont.Monospace}
 _loaded: dict[str, list[str]] = {}
+_builtin: dict[str, list[str]] = {}
+
+
+def _builtin_families(base: str) -> list[str]:
+    """Famiglia dei font base-14 interni di MuPDF caricati in Qt (le quattro varianti), così l'editor usa gli stessi
+    caratteri con cui il PDF viene disegnato, anche dove Helvetica/Times/Courier o simili non sono installati."""
+    if base not in _builtin:
+        fams: list[str] = []
+        try:
+            import pymupdf as fitz
+            from PySide6.QtCore import QByteArray
+            from .textbox import _VARIANT
+            for code in _VARIANT[base]:
+                fid = QFontDatabase.addApplicationFontFromData(QByteArray(fitz.Font(code).buffer))
+                for fam in (QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []):
+                    if fam not in fams:
+                        fams.append(fam)
+        except Exception:
+            fams = []
+        _builtin[base] = fams
+    return _builtin[base]
 
 
 def _families(code: str) -> list[str]:
+    from .textbox import base_code
+    installed = set(QFontDatabase.families())
     if fonts.is_custom(code):
         path = fonts.resolve(code)
         if path and path not in _loaded:
             fid = QFontDatabase.addApplicationFont(path)
             _loaded[path] = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
         fam = _loaded.get(path or "", [])
-        return fam + [code[1:]] + FAMILIES["helv"]
-    from .textbox import base_code
-    return FAMILIES.get(base_code(code or "helv"), FAMILIES["helv"])
+        return fam + ([code[1:]] if code[1:] in installed else []) + _families("helv")
+    base = base_code(code or "helv")
+    base = base if base in FAMILIES else "helv"
+    out = _builtin_families(base)
+    # solo famiglie davvero presenti: un nome mancante farebbe scegliere a Qt un ripiego qualsiasi (anche un Serif)
+    out += [f for f in FAMILIES[base] if f in installed and f not in out]
+    return out
 
 
 def uses_html_engine(style: dict) -> bool:
@@ -47,7 +76,11 @@ def qfont_for(style: dict) -> QFont:
     code = style.get("fontname", "helv") or "helv"
     st = style.get("style", "") or ""
     f = QFont()
-    f.setFamilies(_families(code))
+    fams = _families(code)
+    if fams:
+        f.setFamilies(fams)
+    from .textbox import base_code
+    f.setStyleHint(HINTS.get(base_code(code) if not fonts.is_custom(code) else "helv", QFont.SansSerif))   # ultimo ripiego
     f.setPixelSize(max(1, round(float(style.get("fontsize", 12)) * SCALE)))
     f.setBold("b" in st or code.endswith(("bo", "bi")))
     f.setItalic("i" in st or code.endswith(("it", "bi")))
@@ -195,6 +228,20 @@ class InlineTextEditor:
         if self.editable:
             self._grow()
 
+    def shrink_to_text(self) -> None:
+        """Alla chiusura la casella si stringe attorno al testo: larghezza della riga più lunga (le righe che vanno a
+        capo restano tali) e altezza del testo. 2 pt di margine evitano che MuPDF vada a capo in un punto diverso."""
+        pad = getattr(self, "pad", 0.0)
+        doc = self.item.document()
+        ideal = doc.idealWidth() / SCALE
+        if ideal <= 0:
+            return
+        w = min(self.rect.width(), max(12.0, ideal + 2 * pad + 2.0))
+        self.rect.setWidth(w)
+        self.item.setTextWidth(max(10.0, w - 2 * pad) * SCALE)
+        self.rect.setHeight(self.content_height())
+        self._place()
+
     def set_width(self, x0: float, x1: float) -> None:
         """Larghezza nuova (coordinate della pagina), da un bordo trascinato durante la scrittura."""
         x0, x1 = min(x0, x1), max(x0, x1)
@@ -221,6 +268,8 @@ class InlineTextEditor:
         if self.done:
             return None
         self.done = True
+        if commit and self.editable:
+            self.shrink_to_text()
         data = (self.pno, QRectF(self.rect), self.text(), dict(self.style))
         self.remove()
         try:

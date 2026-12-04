@@ -156,7 +156,8 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.v.inline_active())
         a = self.annots()[0]
         self.assertEqual(a.text, "testo che diventa lungo e deve andare a capo nella casella stretta")
-        self.assertGreater(a.rect.width, 380); self.assertLess(a.rect.height, h1)
+        self.assertLess(a.rect.width, ed.rect.width() + 1); self.assertGreater(a.rect.width, 300)   # stretta attorno al testo
+        self.assertLess(a.rect.height, h1)
 
     def test_text_box_drag_preview_is_box_only_and_reflows(self):
         x = self.w.pdf.add_text(0, fitz.Rect(100, 150, 260, 200), "Casella sopra il testo della pagina da spostare", 12,
@@ -211,22 +212,22 @@ class GuiTests(unittest.TestCase):
         r0 = self._two_boxes()
         self.w.set_tool("select"); self.drag(0, (60, 380), (300, 520))
         self.assertEqual(len(self.v.multi), 2)
-        self.drag(0, (180, 450), (180, 650))                       # dallo spazio vuoto fra le caselle: non si spostano
+        self.drag(0, (110, 440), (110, 650))                       # dallo spazio vuoto fra le caselle: non si spostano
         self.assertEqual({x.text: x.rect for x in self.annots()}, r0)
-        self.w.set_tool("text"); self.drag(0, (150, 415), (150, 600))   # strumento Casella: afferra la casella esistente
+        self.w.set_tool("text"); self.drag(0, (106, 407), (106, 592))   # strumento Casella: afferra la casella esistente
         r = {x.text: x.rect for x in self.annots()}
         self.assertEqual(len(r), 2); self.assertFalse(self.v.inline_active())
         self.assertAlmostEqual(r["Uno"].y0 - r0["Uno"].y0, 185, delta=3); self.assertEqual(r["Due"], r0["Due"])
         content = self.w.pdf.page(0).read_contents()
         for i in range(40):                                            # molti spostamenti: niente crash, pagina intatta
-            self.drag(0, (150, 600 + (i % 2) * 20), (150, 620 - (i % 2) * 20), steps=2)
+            self.drag(0, (106, 592 + (i % 2) * 20), (106, 612 - (i % 2) * 20), steps=2)
         self.assertEqual(self.w.pdf.page(0).read_contents(), content)
         self.assertEqual(len(self.annots()), 2)
 
     def test_text_tool_double_click_edits_box(self):
         self._two_boxes()
         self.w.set_tool("text")
-        QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 150, 415)); wait(100)
+        QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 106, 407)); wait(100)
         self.assertTrue(self.v.inline_active())                       # modifica diretta nella casella esistente
         self.assertEqual(self.v._inline.text(), "Uno")
         x = [a.xref for a in self.annots() if a.text == "Uno"][0]
@@ -265,7 +266,7 @@ class GuiTests(unittest.TestCase):
     def test_inline_edit_empty_deletes_box(self):
         self._two_boxes()
         self.w.set_tool("text")
-        QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 150, 415)); wait(100)
+        QTest.mouseDClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(0, 106, 407)); wait(100)
         for _ in range(5): QTest.keyClick(self.v, Qt.Key_Backspace)
         QTest.keyClick(self.v, Qt.Key_Escape); wait(60)
         self.assertEqual([x.text for x in self.annots()], ["Due"])
@@ -892,6 +893,112 @@ class MultiSelectGuiTests(unittest.TestCase):
         self.w.delete_selection(); wait(60)
         self.assertEqual(len(self.w.pdf.list_annots(0)), 0); self.assertEqual(len(self.w.pdf._undo), n0 + 1)
         self.w.undo(); wait(60); self.assertEqual(len(self.w.pdf.list_annots(0)), 2)
+
+    def test_nested_groups(self):
+        c = self.w.pdf.add_shape(0, "rect", fitz.Rect(100, 400, 160, 440), (0, 1, 0), None, 2, 1.0)
+        self.w.changed([0]); wait(60)
+        self.w.set_tool("select"); wait(30)
+        self.v._apply_items(0, [{"kind": "annot", "xref": x, "rect": self.w.pdf.annot_info(0, x).rect} for x in (self.a, self.b)])
+        self.w.group_selection(); wait(60)
+        self.v.clear_selection(); QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(130, 220)); wait(60)
+        QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.ControlModifier, self.vp(130, 420)); wait(60)
+        self.assertEqual(len(self.v.multi), 3)
+        self.w.group_selection(); wait(60)
+        self.assertEqual(sorted(self.w.pdf.annot_group(0, c)), sorted([self.a, self.b, c]))
+        self.assertEqual(self.w.pdf.group_depth(self.a), 2)
+        # spostamento del gruppo esterno, poi separa solo il livello esterno
+        self.v.clear_selection(); QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(130, 420)); wait(60)
+        self.assertEqual(len(self.v.multi), 3)
+        self.press_move_release((130, 420), (130, 450))
+        self.assertAlmostEqual(self.w.pdf.annot_info(0, self.b).rect.y0, 230, delta=4)
+        self.w.ungroup_selection(); wait(60)
+        self.assertEqual(self.w.pdf.annot_group(0, c), [c])
+        self.assertEqual(sorted(self.w.pdf.annot_group(0, self.a)), sorted([self.a, self.b]))
+        self.w.undo(); wait(60)
+        self.assertEqual(len(self.w.pdf.annot_group(0, c)), 3)
+
+    def test_arrow_nudge(self):
+        self.w.set_tool("select"); wait(30)
+        QTest.mouseClick(self.v.viewport(), Qt.LeftButton, Qt.NoModifier, self.vp(130, 220)); wait(60)
+        x0 = self.w.pdf.annot_info(0, self.v.sel_xref).rect.x0
+        self.v.setFocus()
+        QTest.keyClick(self.v, Qt.Key_Right); wait(60)
+        r = self.w.pdf.annot_info(0, self.v.sel_xref).rect
+        self.assertAlmostEqual(r.x0, x0 + 1, delta=0.05)
+        QTest.keyClick(self.v, Qt.Key_Right, Qt.AltModifier); wait(60)
+        self.assertAlmostEqual(self.w.pdf.annot_info(0, self.v.sel_xref).rect.x0, x0 + 1.1, delta=0.05)
+        QTest.keyClick(self.v, Qt.Key_Down, Qt.ShiftModifier); wait(60)
+        y = self.w.pdf.annot_info(0, self.v.sel_xref).rect.y0
+        self.assertAlmostEqual(y % 10, 0, delta=0.05)
+        # selezione multipla: si muovono insieme
+        self.v.clear_selection(); self.press_move_release((80, 180), (290, 260)); self.assertEqual(len(self.v.multi), 2)
+        xb = self.w.pdf.annot_info(0, self.b).rect.x0
+        self.v.setFocus(); QTest.keyClick(self.v, Qt.Key_Left); wait(80)
+        self.assertAlmostEqual(self.w.pdf.annot_info(0, self.b).rect.x0, xb - 1, delta=0.05)
+        self.assertEqual(len(self.v.multi), 2)
+
+    def test_copy_paste_duplicate(self):
+        t = self.w.pdf.add_text(0, fitz.Rect(100, 500, 220, 520), "Casella", 12)
+        self.w.changed([0]); wait(60)
+        self.w.set_tool("select"); wait(30)
+        self.v.clear_selection(); self.press_move_release((80, 180), (290, 260))
+        self.w.group_selection(); wait(60)
+        n0 = len(self.w.pdf.list_annots(0)); u0 = len(self.w.pdf._undo)
+        self.v.setFocus(); QTest.keyClick(self.v, Qt.Key_C, Qt.ControlModifier); wait(60)
+        self.w.a_paste.trigger(); wait(80)               # dal menu: sul posto, spostata di 10 pt
+        self.assertEqual(len(self.w.pdf.list_annots(0)), n0 + 2); self.assertEqual(len(self.w.pdf._undo), u0 + 1)
+        self.assertEqual(len(self.v.multi), 2)
+        new = [i["xref"] for i in self.v.multi]
+        self.assertNotIn(self.a, new)
+        self.assertEqual(sorted(self.w.pdf.annot_group(0, new[0])), sorted(new))       # gruppo nuovo, indipendente
+        self.assertEqual(sorted(self.w.pdf.annot_group(0, self.a)), sorted([self.a, self.b]))
+        ra = self.w.pdf.annot_info(0, self.a).rect
+        rn = min((self.w.pdf.annot_info(0, x).rect for x in new), key=lambda r: r.x0)
+        self.assertAlmostEqual(rn.x0 - ra.x0, 10, delta=0.5); self.assertAlmostEqual(rn.y0 - ra.y0, 10, delta=0.5)
+        self.w.a_paste.trigger(); wait(80)
+        self.assertEqual(len(self.w.pdf.list_annots(0)), n0 + 4)
+        # duplica una casella di testo: copia sovrapposta e selezionata
+        self.v.clear_selection(); self.v.select(0, t); wait(30)
+        self.w.a_dupsel.trigger(); wait(80)
+        self.assertNotEqual(self.v.sel_xref, t)
+        d = self.w.pdf.annot_info(0, self.v.sel_xref)
+        self.assertEqual(d.type, T_FREETEXT); self.assertEqual(d.text, "Casella")
+        self.assertAlmostEqual(d.rect.x0 - self.w.pdf.annot_info(0, t).rect.x0, 10, delta=0.5)
+        self.assertEqual(self.w.a_meta.shortcut().toString(), "Ctrl+Alt+D")
+        # taglia
+        n1 = len(self.w.pdf.list_annots(0))
+        self.w.a_cut.trigger(); wait(60)
+        self.assertEqual(len(self.w.pdf.list_annots(0)), n1 - 1)
+        self.assertEqual(QApplication.clipboard().text(), "Casella")
+        # in un altro documento
+
+    def test_paste_plain_text_creates_box(self):
+        QApplication.clipboard().setText("Riga uno\nRiga due più lunga")
+        self.w.set_tool("select"); wait(30)
+        QTest.mouseMove(self.v.viewport(), self.vp(300, 600)); wait(30)
+        n0 = len(self.w.pdf.list_annots(0))
+        self.w.paste_clipboard(); wait(80)
+        an = self.w.pdf.list_annots(0)
+        self.assertEqual(len(an), n0 + 1)
+        box = [a for a in an if a.type == T_FREETEXT][0]
+        self.assertEqual(box.text, "Riga uno\nRiga due più lunga")
+        self.assertEqual(self.v.sel_xref, box.xref)
+        self.assertLess(box.rect.width, 250); self.assertGreater(box.rect.width, 60)
+        self.assertGreater(box.rect.height, 24)
+
+    def test_inline_editor_keeps_ctrl_v(self):
+        QApplication.clipboard().setText("incollato")
+        self.w.set_tool("text"); wait(30)
+        self.press_move_release((100, 600), (300, 620))
+        wait(80)
+        ed = self.v._inline
+        self.assertIsNotNone(ed)
+        n0 = len(self.w.pdf.list_annots(0))
+        QTest.keyClick(self.v, Qt.Key_V, Qt.ControlModifier); wait(60)
+        self.assertEqual(len(self.w.pdf.list_annots(0)), n0)
+        self.assertIn("incollato", ed.text())
+        self.v.finish_inline(True); wait(60)
+        self.assertTrue(any(a.text == "incollato" for a in self.w.pdf.list_annots(0)))
 
     def test_editobj_band_with_content_and_redact_toggle(self):
         self.w.set_tool("editobj"); wait(30)
