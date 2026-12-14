@@ -199,7 +199,12 @@ class HomePage(QWidget):
     @staticmethod
     def _render_thumb(path: str) -> QPixmap:
         try:
-            with fitz.open(path) as d:
+            from . import p7m
+            if p7m.has_envelope_ext(path):               # busta firmata: miniatura del PDF contenuto
+                d = fitz.open("pdf", p7m.read_envelope_file(path, verify=False).content)
+            else:
+                d = fitz.open(path)
+            with d:
                 if d.needs_pass or d.page_count == 0:
                     raise ValueError
                 r = d[0].rect

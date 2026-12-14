@@ -36,17 +36,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", metavar="LINGUA", help="con --translate: lingua di destinazione (codice ISO, es. en, it, de)")
     p.add_argument("--from", dest="src", metavar="LINGUA", help="con --translate: lingua di partenza (se assente viene rilevata)")
     p.add_argument("--name", metavar="SCHEMA", help="con --translate: nome dei file tradotti, con {name} e {lang} (predefinito {name}_translated_{lang})")
-    p.add_argument("--outdir", metavar="CARTELLA", help="con --translate o --ocr: cartella dei file di uscita (predefinita: quella dell'originale)")
+    p.add_argument("--outdir", metavar="CARTELLA", help="con --translate, --ocr o --p7m: cartella dei file di uscita (predefinita: quella dell'originale)")
     p.add_argument("--engine", choices=["local", "deepl", "libretranslate"], default="local",
                    help="con --translate: motore (local senza internet; deepl usa DEEPL_KEY; libretranslate usa LIBRETRANSLATE_URL e LIBRETRANSLATE_KEY)")
-    p.add_argument("--verify", metavar="FILE", help="verifica le firme digitali di un PDF")
+    p.add_argument("--verify", metavar="FILE", help="verifica le firme digitali di un PDF o di una busta firmata .p7m")
+    p.add_argument("--p7m", nargs="+", metavar="FILE", help="estrae il contenuto delle buste firmate .p7m (anche annidate) e ne verifica le firme")
+    p.add_argument("--p7s", nargs=2, metavar=("FIRMA", "DOCUMENTO"), help="verifica una firma separata .p7s sul documento indicato")
     p.add_argument("--install-ocr", metavar="CARTELLA", help="scarica le lingue OCR predefinite (italiano, inglese) in CARTELLA/tessdata (usato dall'installatore Windows)")
     p.add_argument("--ocr", nargs="+", metavar="PDF", help="rende ricercabili (OCR) i PDF indicati, salvandoli come nome_ocr.pdf")
     p.add_argument("--ocr-lang", metavar="LINGUE", help="con --ocr: lingue Tesseract, es. ita+eng (predefinite)")
     p.add_argument("--ocr-suffix", default="_ocr", metavar="SUFFISSO", help="con --ocr: suffisso dei file di uscita (predefinito _ocr)")
     p.add_argument("--ocr-all", action="store_true", help="con --ocr: riconosce anche le pagine che hanno già testo")
     p.add_argument("--dpi", type=int, default=300, help="con --ocr: risoluzione del riconoscimento (predefinita 300)")
-    p.add_argument("--overwrite", action="store_true", help="con --ocr: sovrascrive i file di uscita esistenti")
+    p.add_argument("--overwrite", action="store_true", help="con --ocr o --p7m: sovrascrive i file di uscita esistenti")
     p.add_argument("--ocr-download", metavar="LINGUE", help="scarica le lingue OCR indicate (es. ita+eng+deu) nella cartella dei dati")
     p.add_argument("--selftest", action="store_true", help="autodiagnosi: prova tutte le funzioni principali ed esce")
     return p
@@ -249,15 +251,56 @@ def main(argv=None) -> int:
                 print(f"{f}: ERRORE: {e}", file=sys.stderr)
                 rc = 3
         return rc
-    if args.verify:
-        from . import signing
-        sts = signing.verify_pdf_bytes(open(args.verify, "rb").read())
-        print(VERSION_LINE)
+    def _print_sigs(sts) -> int:
         if not sts:
             print("Nessuna firma digitale.")
         for s in sts:
-            print(f"- {s.field}: {s.signer} | integra={'sì' if s.intact and s.valid else 'NO'} | attendibile={'sì' if s.trusted else 'no'} | {s.coverage}")
+            print(f"- {s.field}: {s.signer} | integra={'sì' if s.intact and s.valid else 'NO'} | attendibile={'sì' if s.trusted else 'no'}"
+                  f" | {s.signed_at or s.coverage}")
         return 0 if all(s.intact and s.valid for s in sts) else 2
+    if args.verify:
+        from . import signing, p7m
+        print(VERSION_LINE)
+        if p7m.sniff(args.verify):
+            try:
+                env = p7m.read_envelope_file(args.verify)
+            except p7m.P7mError as e:
+                print(f"{args.verify}: ERRORE: {e}", file=sys.stderr)
+                return 3
+            sts = list(env.statuses)
+            if env.is_pdf:
+                sts += signing.verify_pdf_bytes(env.content)
+            return _print_sigs(sts)
+        return _print_sigs(signing.verify_pdf_bytes(open(args.verify, "rb").read()))
+    if args.p7m:
+        from . import p7m
+        print(VERSION_LINE)
+        rc = 0
+        for f in args.p7m:
+            try:
+                env = p7m.read_envelope_file(f)
+                d = args.outdir or os.path.dirname(os.path.abspath(f))
+                os.makedirs(d, exist_ok=True)
+                out = os.path.join(d, env.name)
+                if os.path.exists(out) and not args.overwrite:
+                    raise p7m.P7mError(f"{out} esiste già (usa --overwrite per sostituirlo)")
+                compress.write_atomic(out, env.content)
+                print(f"{f} → {out} ({env.levels} buste)")
+                if _print_sigs(env.statuses):
+                    rc = max(rc, 2)
+            except Exception as e:
+                print(f"{f}: ERRORE: {e}", file=sys.stderr)
+                rc = 3
+        return rc
+    if args.p7s:
+        from . import p7m
+        print(VERSION_LINE)
+        try:
+            with open(args.p7s[0], "rb") as a, open(args.p7s[1], "rb") as b:
+                return _print_sigs(p7m.verify_detached(a.read(), b.read()))
+        except Exception as e:
+            print(f"ERRORE: {e}", file=sys.stderr)
+            return 3
     return run_gui(args.file or None)
 
 

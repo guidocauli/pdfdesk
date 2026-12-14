@@ -209,6 +209,9 @@ class PdfDocument:
         self.doc: fitz.Document = fitz.open()
         self.last_changed: Optional[list] = None
         self.path: Optional[str] = None
+        self.envelope = None               # p7m.Envelope se il documento viene da una busta firmata .p7m
+        self.envelope_path: Optional[str] = None
+        self.suggest_path: Optional[str] = None    # nome proposto al primo salvataggio (documento senza file)
         self.modified = False
         self.version = 0                   # incrementa a ogni cambiamento (invalida cache di rendering)
         self.signed_count = 0
@@ -240,16 +243,23 @@ class PdfDocument:
     # ------------------------------------------------------------------ apertura/chiusura
     @classmethod
     def open(cls, path: str, password: Optional[str] = None) -> "PdfDocument":
-        d = cls()
         # il documento si apre dai byte in memoria, non dal file: MuPDF terrebbe il file aperto e su Windows non si potrebbe
         # più sostituirlo salvando («Accesso negato» in os.replace). Così il file su disco resta libero.
         with open(path, "rb") as f:
             raw = f.read()
+        return cls.open_bytes(raw, password, path)
+
+    @classmethod
+    def open_bytes(cls, raw: bytes, password: Optional[str] = None, path: Optional[str] = None,
+                   label: str = "") -> "PdfDocument":
+        """Apre un PDF dai byte. Senza `path` il documento non ha ancora un file (es. il contenuto di una busta .p7m):
+        il primo salvataggio chiede dove scriverlo."""
+        d = cls()
         doc = fitz.open("pdf", raw)
         if doc.needs_pass:
             if not password or not doc.authenticate(password):
                 doc.close()
-                raise PasswordRequired(path)
+                raise PasswordRequired(path or label)
         d._password = password
         d.signed_count = cls._count_signatures(doc)
         if d.signed_count:
@@ -261,7 +271,7 @@ class PdfDocument:
             if doc.needs_pass:
                 doc.authenticate(password or "")
         d.doc = doc
-        d.path = os.path.abspath(path)
+        d.path = os.path.abspath(path) if path else None
         d.standard = pdfstd.detect_doc(doc)
         return d
 
@@ -2217,6 +2227,7 @@ class PdfDocument:
             self.drop_signatures()               # il file salvato non ha più le firme: il documento aperto si allinea
         self._pending_drop = False
         self.path = os.path.abspath(path)
+        self.envelope = self.envelope_path = self.suggest_path = None   # ora è un PDF a sé, non più il contenuto della busta
         self.modified = False
         self._destr = []
         self._redo_destr.clear()

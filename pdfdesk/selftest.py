@@ -130,6 +130,25 @@ def run() -> int:
         ctx["signed"] = signed
         return "firma visibile con immagine + verifica"
 
+    def envelope():
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import pkcs7
+        from cryptography.x509.oid import NameOID
+        from . import p7m
+        k = ec.generate_private_key(ec.SECP256R1())
+        n = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PDFDesk Selftest")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        c = (x509.CertificateBuilder().subject_name(n).issuer_name(n).public_key(k.public_key()).serial_number(1)
+             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1)).sign(k, hashes.SHA256()))
+        env = (pkcs7.PKCS7SignatureBuilder().set_data(ctx["small"]).add_signer(c, k, hashes.SHA256())
+               .sign(serialization.Encoding.DER, [pkcs7.PKCS7Options.Binary]))
+        e = p7m.open_envelope(env, "prova.pdf.p7m")
+        assert e.content == ctx["small"] and e.all_valid and e.name == "prova.pdf", "busta .p7m non valida"
+        return "busta CAdES .p7m: estrazione + verifica"
+
     def gui():
         from PySide6.QtWidgets import QApplication
         from PySide6.QtCore import QEventLoop, QTimer
@@ -161,6 +180,7 @@ def run() -> int:
     step("standard PDF/A e PDF/X", standards)
     step("compressione", comp)
     step("firma digitale", sign)
+    step("busta firmata .p7m", envelope)
     def par():
         from . import export, parallel
         d = fitz.open()
@@ -201,7 +221,7 @@ def run() -> int:
     def modules():
         import importlib.util
         names = ("compress", "core", "export", "export_fixed", "extract", "fonts", "imgutil", "merge", "parallel", "paths", "pdfstd",
-                 "scan", "signing", "sigstore", "textbox", "updater", "selftest", "cli", "shutdown", "crashlog", "net", "docstats", "ocr", "ocr_ui", "wayland", "legal", "cpucheck", "home", "translate", "translate_ui", "view", "dialogs", "mainwindow", "icons", "theme", "printing", "inmenu", "i18n", "i18n_en")
+                 "scan", "signing", "sigstore", "textbox", "updater", "selftest", "cli", "shutdown", "crashlog", "net", "docstats", "ocr", "ocr_ui", "wayland", "legal", "cpucheck", "home", "translate", "translate_ui", "view", "dialogs", "mainwindow", "icons", "theme", "printing", "inmenu", "i18n", "i18n_en", "p7m", "format_bar", "inline_text")
         missing = [n for n in names if importlib.util.find_spec("pdfdesk." + n) is None]   # senza importarli (alcuni richiedono Qt)
         assert not missing, "moduli assenti dal pacchetto: " + ", ".join(missing)       # es. scartati dalla compilazione per sintassi non valida
         from . import net                       # certificati per le connessioni HTTPS: archivio del sistema e certifi

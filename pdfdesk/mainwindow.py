@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QDockWidget, QMenu, QProgressDialog
                                QComboBox)
 
 from . import AUTHOR, CREDITS, VERSION_LINE, __version__, compress, fonts, pdfstd, signing, sigstore
-from . import parallel, scan
+from . import p7m, parallel, scan
 from .core import (release_memory, PasswordRequired, PdfDocument, PdfError, T_FREETEXT, T_STAMP, T_NOTE, T_SQUARE, T_CIRCLE, T_INK, T_LINE,
                    T_HIGHLIGHT, T_UNDERLINE, T_STRIKE, T_REDACT, to_page_rect)
 from .inmenu import InMenuBar, wayland_session  # noqa: F401
@@ -368,6 +368,10 @@ class MainWindow(QMainWindow):
         self.a_sigdraw = A(tr("Gestisci firme olografiche…"), self.manage_signatures)
         self.a_sigdig = A(tr("Firma &digitale (PAdES)…"), self.sign_digital, tr("Ctrl+Shift+D"))
         self.a_verify = A(tr("&Verifica firme…"), self.verify_signatures)
+        self.a_p7m = A(tr("&Estrai contenuto da busta .p7m…"), self.extract_envelope, "",
+                       tr("Estrae il documento da una busta firmata CAdES (.p7m) e ne verifica le firme"))
+        self.a_p7s = A(tr("Verifica firma &separata (.p7s)…"), self.verify_detached, "",
+                       tr("Verifica una firma CAdES separata (.p7s) sul documento a cui si riferisce"))
         self.a_cert = A(tr("Crea certificato autofirmato…"), self.create_cert)
         self.a_about = A(tr("&Informazioni"), lambda: AboutDialog(self).exec())
         self.a_update = A(tr("Verifica aggiornamenti…"), self.check_updates, "", tr("Controlla se è disponibile una versione più recente"))
@@ -480,6 +484,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         for a in (self.a_sigdig, self.a_verify, self.a_cert):
             m.addAction(a)
+        m.addSeparator()
+        m.addAction(self.a_p7m); m.addAction(self.a_p7s)
         m = mb.addMenu(tr("&Aiuto"))
         m.addAction(tr("&Registro degli errori…"), self.show_error_log)
         m.addAction(self.a_update)
@@ -1000,8 +1006,9 @@ class MainWindow(QMainWindow):
             a.setEnabled(has)
         self.spin_page.setEnabled(has); self.zoom_btn.setEnabled(has)
         # la verifica ha senso solo se il documento contiene firme digitali
-        self.a_verify.setEnabled(bool(has and self.pdf.is_signed))
-        self.a_verify.setToolTip(tr("Verifica le firme digitali del documento") if has and self.pdf.is_signed
+        sig = bool(has and (self.pdf.is_signed or self.pdf.envelope is not None))
+        self.a_verify.setEnabled(sig)
+        self.a_verify.setToolTip(tr("Verifica le firme digitali del documento") if sig
                                  else tr("Disponibile solo se il documento contiene firme digitali"))
         # nessuno strumento (disegno, inserimento, modifica, moduli, firma…) è attivo senza un PDF aperto
         for a in list(self.tool_actions.values()) + [self.a_standard, self.a_flatten, self.a_formtool, self.a_showfields,
@@ -1019,10 +1026,14 @@ class MainWindow(QMainWindow):
         self.a_undo.setEnabled(bool(has and self.pdf.can_undo))
         self.a_redo.setEnabled(bool(has and self.pdf.can_redo))
         self.a_undo.setToolTip(tr("Annulla"))
-        name = os.path.basename(self.pdf.path) if has and self.pdf.path else (tr("Senza titolo") if has else "")
+        name = self._doc_label(self.pdf).lstrip("*") if has else ""
         mod = "*" if has and self.pdf.modified else ""
         self.setWindowTitle(tr("{}{} — PDFDesk").format(mod, name) if has else tr("PDFDesk"))
-        if has and self.pdf.is_signed and not self.home_visible():
+        if has and self.pdf.envelope is not None and not self.pdf.path and not self.home_visible():
+            self.banner_lbl.setText(tr("🔏 Documento estratto dalla busta firmata «{}». {}  Per conservarlo come PDF usa Salva.").format(
+                os.path.basename(self.pdf.envelope_path or ""), p7m.summary_text(self.pdf.envelope)))
+            self.banner.show()
+        elif has and self.pdf.is_signed and not self.home_visible():
             self.banner_lbl.setText(tr("🔒 Questo PDF contiene {} firma/e digitale/i. Le modifiche vengono aggiunte come revisione successiva (le firme restano riconoscibili nella loro revisione); la compressione non è disponibile.").format(self.pdf.signed_count))
             self.banner.show()
         else:
@@ -1246,12 +1257,12 @@ class MainWindow(QMainWindow):
 
     # ================================================================== apertura / chiusura
     def dragEnterEvent(self, e) -> None:
-        if e.mimeData().hasUrls() and any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+        if e.mimeData().hasUrls() and any(u.toLocalFile().lower().endswith((".pdf",) + p7m.ENVELOPE_EXT) for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e) -> None:
         for u in e.mimeData().urls():
-            if u.toLocalFile().lower().endswith(".pdf"):
+            if u.toLocalFile().lower().endswith((".pdf",) + p7m.ENVELOPE_EXT):
                 self.open_path(u.toLocalFile())
 
     def merge_dialog(self, files: Optional[list] = None, out: Optional[str] = None, items: Optional[list] = None,
@@ -1292,13 +1303,15 @@ class MainWindow(QMainWindow):
 
     def open_dialog(self) -> None:
         start = settings().value("lastdir", "")
-        paths, _ = QFileDialog.getOpenFileNames(self, tr("Apri PDF"), start, tr("PDF (*.pdf);;Tutti i file (*)"))
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Apri PDF"), start,
+                                                tr("PDF e buste firmate (*.pdf *.PDF *.p7m *.P7M);;PDF (*.pdf);;Tutti i file (*)"))
         for p in paths:
             self.open_path(p)
 
     # ---------------------------------------------------------------- schede
     def _doc_label(self, d: PdfDocument) -> str:
-        return ("*" if d.modified else "") + (os.path.basename(d.path) if d.path else tr("Senza titolo"))
+        return ("*" if d.modified else "") + (os.path.basename(d.path) if d.path else
+                                               (os.path.basename(d.suggest_path) if d.suggest_path else tr("Senza titolo")))
 
     def _style_tabs(self) -> None:
         """La scheda attiva è nettamente più chiara (e in grassetto, con filetto colorato) di quelle inattive."""
@@ -1483,9 +1496,11 @@ class MainWindow(QMainWindow):
         ap = os.path.abspath(path)
         if not force_new:
             for i, d in enumerate(self.docs):
-                if d.path and os.path.abspath(d.path) == ap:      # già aperto: passa a quella scheda
+                if (d.path and os.path.abspath(d.path) == ap) or d.envelope_path == ap:   # già aperto: passa a quella scheda
                     self.tabbar.setCurrentIndex(i)
                     return True
+        if p7m.sniff(path):
+            return self.open_envelope(path)
         pw = None
         while True:
             try:
@@ -1502,6 +1517,104 @@ class MainWindow(QMainWindow):
         settings().setValue("lastdir", os.path.dirname(path))
         self._add_recent(ap)
         return True
+
+    # ------------------------------------------------------------------ buste firmate .p7m / firme separate .p7s
+    def _read_envelope(self, path: str):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            return p7m.read_envelope_file(path)
+        except Exception as e:
+            QMessageBox.warning(self, tr("Busta firmata"), tr("Impossibile aprire {}:\n{}").format(os.path.basename(path), e))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def open_envelope(self, path: str) -> bool:
+        """Apre il PDF contenuto in una busta .p7m (anche annidata); per gli altri contenuti propone di salvarli."""
+        env = self._read_envelope(path)
+        if env is None:
+            return False
+        ap = os.path.abspath(path)
+        if not env.is_pdf:
+            self._save_envelope_content(env, ap, tr("La busta contiene «{}», che non è un PDF: PDFDesk non lo può aprire, "
+                                                    "ma puoi salvarlo e aprirlo con il programma adatto.").format(env.name))
+            return False
+        pw = None
+        while True:
+            try:
+                doc = PdfDocument.open_bytes(env.content, pw, None, env.name)
+                break
+            except PasswordRequired:
+                pw, ok = QInputDialog.getText(self, tr("PDF protetto"), tr("Password per {}:").format(env.name), QLineEdit.Password)
+                if not ok:
+                    return False
+            except Exception as e:
+                QMessageBox.critical(self, tr("Errore"), tr("Impossibile aprire il file:\n{}").format(e))
+                return False
+        doc.envelope, doc.envelope_path = env, ap
+        doc.suggest_path = os.path.join(os.path.dirname(ap), env.name)
+        self._add_tab(doc)
+        settings().setValue("lastdir", os.path.dirname(ap))
+        self._add_recent(ap)
+        self.msg(p7m.summary_text(env), 15000)
+        if not env.all_valid:
+            QMessageBox.warning(self, tr("Busta firmata"),
+                                tr("Attenzione: almeno una firma della busta non è valida o il contenuto è stato alterato.\n\n"
+                                   "Apri «Verifica firme» per i dettagli."))
+        return True
+
+    def _save_envelope_content(self, env, src: str, info: str = "") -> Optional[str]:
+        start = os.path.join(os.path.dirname(src), env.name)
+        if info:
+            r = QMessageBox.question(self, tr("Busta firmata"), info + "\n\n" + p7m.summary_text(env),
+                                     QMessageBox.Save | QMessageBox.Cancel, QMessageBox.Save)
+            if r != QMessageBox.Save:
+                return None
+        out, _ = QFileDialog.getSaveFileName(self, tr("Salva il contenuto della busta"), start, tr("Tutti i file (*)"))
+        if not out:
+            return None
+        try:
+            compress.write_atomic(out, env.content)
+        except Exception as e:
+            QMessageBox.critical(self, tr("Salvataggio"), tr("Salvataggio non riuscito:\n{}").format(e))
+            return None
+        self.msg(tr("Contenuto estratto: {}").format(out), 10000)
+        return out
+
+    def extract_envelope(self) -> None:
+        """Firma ▸ Estrai contenuto da busta .p7m…: salva il documento contenuto e mostra l'esito delle firme."""
+        start = settings().value("lastdir", os.path.expanduser("~"))
+        path, _ = QFileDialog.getOpenFileName(self, tr("Busta firmata da estrarre"), start,
+                                              tr("Buste firmate (*.p7m *.P7M);;Tutti i file (*)"))
+        if not path:
+            return
+        env = self._read_envelope(path)
+        if env is None:
+            return
+        out = self._save_envelope_content(env, path)
+        if out is None:
+            return
+        VerifyDialog(self, env.statuses).exec()
+        if env.is_pdf and QMessageBox.question(self, tr("Busta firmata"), tr("Aprire il PDF estratto?")) == QMessageBox.Yes:
+            self.open_path(out)
+
+    def verify_detached(self) -> None:
+        """Firma ▸ Verifica firma separata (.p7s)…: la firma e il documento a cui si riferisce."""
+        start = settings().value("lastdir", os.path.expanduser("~"))
+        sig, _ = QFileDialog.getOpenFileName(self, tr("Firma separata (.p7s)"), start, tr("Firme (*.p7s *.P7S *.p7m);;Tutti i file (*)"))
+        if not sig:
+            return
+        guess = sig[:-4] if sig.lower().endswith((".p7s", ".p7m")) else os.path.dirname(sig)
+        doc, _ = QFileDialog.getOpenFileName(self, tr("Documento firmato"), guess, tr("Tutti i file (*)"))
+        if not doc:
+            return
+        try:
+            with open(sig, "rb") as f1, open(doc, "rb") as f2:
+                sts = p7m.verify_detached(f1.read(), f2.read())
+        except Exception as e:
+            QMessageBox.warning(self, tr("Verifica firma separata"), str(e))
+            return
+        VerifyDialog(self, sts).exec()
 
     def new_doc(self) -> None:
         self._add_tab(PdfDocument.new())
@@ -1732,7 +1845,7 @@ class MainWindow(QMainWindow):
         self.view.finish_inline(True)                # una casella di testo in scrittura fa parte del documento
         if not self.pdf:
             return False
-        default = self.pdf.path or os.path.join(settings().value("lastdir", os.path.expanduser("~")), "documento.pdf")
+        default = self.pdf.path or self.pdf.suggest_path or os.path.join(settings().value("lastdir", os.path.expanduser("~")), "documento.pdf")
         dlg = SaveDialog(self, default, self.pdf.is_signed, standard=self.pdf.standard, raw=lambda: self.pdf.doc.tobytes(garbage=0),
                          source=self.pdf.path)
         if dlg.exec() != SaveDialog.Accepted:
@@ -3292,8 +3405,9 @@ class MainWindow(QMainWindow):
         if not self.pdf:
             return
         try:
-            data = self.pdf.verification_bytes()
-            st = signing.verify_pdf_bytes(data)
+            st = list(self.pdf.envelope.statuses) if self.pdf.envelope is not None else []
+            if self.pdf.is_signed:
+                st += signing.verify_pdf_bytes(self.pdf.verification_bytes())
         except Exception as e:
             QMessageBox.warning(self, tr("Verifica firme"), str(e))
             return

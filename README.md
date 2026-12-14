@@ -197,6 +197,12 @@ Ricompare quando si chiude l'ultimo documento; si può disattivare all'avvio in 
 
 **Verifica firme.** Per ogni firma mostra esito, integrità, copertura, modifiche successive, data e marca temporale, algoritmi e tutti i dati dei certificati.
 
+**Buste firmate .p7m (CAdES).** I file `.p7m` si aprono come i PDF (anche con il trascinamento): PDFDesk estrae il documento e ne mostra le firme in *Verifica firme*. Sono supportate le buste annidate (`documento.pdf.p7m.p7m`), più firmatari nella stessa busta e i file codificati in Base64/PEM. Quando la busta contiene un file che non è un PDF (per esempio la fattura elettronica XML), PDFDesk propone di salvarlo. Dal menu Firma:
+- *Estrai contenuto da busta .p7m…* salva il documento contenuto;
+- *Verifica firma separata (.p7s)…* verifica una firma separata sul documento a cui si riferisce.
+
+Il documento estratto si salva come PDF a sé con *Salva*. La busta originale resta intatta.
+
 ---
 
 ## PDF/A e PDF/X
@@ -312,7 +318,9 @@ pdfdesk a.pdf b.pdf                                         # apre i file in sch
 pdfdesk --compress in.pdf out.pdf --preset medium           # comprime
 pdfdesk --compress in.pdf out.pdf --standard pdfa-2b        # converte in PDF/A-2b
 pdfdesk --check file.pdf [--standard pdfx-4]                # verifica la conformità
-pdfdesk --verify file.pdf                                   # verifica le firme digitali
+pdfdesk --verify file.pdf                                   # verifica le firme digitali (anche di una busta .p7m)
+pdfdesk --p7m documento.pdf.p7m [--outdir CARTELLA]          # estrae il contenuto delle buste .p7m
+pdfdesk --p7s documento.pdf.p7s documento.pdf               # verifica una firma separata .p7s
 pdfdesk --translate a.pdf b.pdf --to en                     # traduce in inglese (a_translated_en.pdf, …)
 pdfdesk --merge uscita.pdf a.pdf b.pdf scansione.png        # unisce PDF e immagini
 pdfdesk --selftest                                          # autotest del programma
@@ -327,6 +335,7 @@ pdfdesk --version
 - **Traduzione** verso lingue scritte da destra a sinistra (arabo, ebraico, persiano, urdu) e di PDF scansionati senza testo (serve prima l'OCR).
 - Moduli **XFA** (alcuni moduli dinamici di Adobe): si vede la pagina di ripiego. Sono supportati i moduli AcroForm.
 - **Firma remota** (OTP o app del prestatore).
+- Controllo di **revoca** (CRL/OCSP) e delle **liste di fiducia europee** (EUTL/AgID) per le firme CAdES e PAdES: l'attendibilità si valuta solo sull'archivio dei certificati del sistema, quindi un certificato qualificato italiano può risultare «non attendibile» pur con firma integra e valida. Non si creano buste .p7m: si firma in PAdES.
 - **Carta d'Identità Elettronica (CIE)** per la firma, salvo che il sistema metta a disposizione un modulo PKCS#11 con il certificato di firma.
 - PDF/A di livello **«a»** (accessibile) e **«u»**: si producono i livelli «b».
 - Driver di scansione nativo per macOS (ImageCaptureCore): si usa SANE oppure si importano le immagini.
